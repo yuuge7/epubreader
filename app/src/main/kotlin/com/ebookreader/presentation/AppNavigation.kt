@@ -79,8 +79,13 @@ fun AppNavigation(
         composable(Screen.Onboarding.route) {
             OnboardingScreen(
                 onComplete = {
-                    navController.navigate(Screen.Library.route) {
-                        popUpTo(Screen.Onboarding.route) { inclusive = true }
+                    // Skip and Get started can both be tapped (or one twice) before the
+                    // screen goes: once is enough. A second call finds onboarding gone.
+                    if (navController.currentDestination?.route == Screen.Onboarding.route) {
+                        navController.navigate(Screen.Library.route) {
+                            popUpTo(Screen.Onboarding.route) { inclusive = true }
+                            launchSingleTop = true
+                        }
                     }
                 }
             )

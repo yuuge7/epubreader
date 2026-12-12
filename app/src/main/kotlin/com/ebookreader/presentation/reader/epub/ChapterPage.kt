@@ -7,6 +7,7 @@ import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.net.Uri
+import androidx.core.net.toUri
 import android.graphics.Rect
 import android.view.ActionMode
 import android.view.Menu
@@ -164,7 +165,10 @@ internal fun ChapterPage(
     events: PageEvents,
     onReady: (PageHandle) -> Unit,
     modifier: Modifier = Modifier,
+    /** The page's handle is dead (its renderer went); a new one comes through [onReady]. */
+    onHandleLost: () -> Unit = {},
 ) {
+    val latestOnHandleLost by rememberUpdatedState(onHandleLost)
     // The WebView's renderer is a separate process the system may kill (memory) or that
     // may crash on a page. Unhandled, that takes the whole app down with it. Handled, the
     // dead WebView is dropped and the chapter loaded again in a new one, which reports
@@ -178,7 +182,7 @@ internal fun ChapterPage(
             document = shown, active = active, css = css, config = config, position = position,
             highlights = highlights, assets = assets, paper = paper, autoScroll = autoScroll,
             events = events, onReady = onReady, modifier = modifier,
-            onRendererGone = { renderers++ },
+            onRendererGone = { latestOnHandleLost(); renderers++ },
         )
     }
 }
@@ -282,15 +286,21 @@ private fun ChapterPageView(
                     }
                 }
                 wv.settings.applyReaderPolicy()
+                // The page itself, served with its script policy as a response header: a
+                // header cannot be hidden by the book's markup the way a <meta> tag can.
+                val page = chapterDocument(document.html, css).toByteArray(Charsets.UTF_8)
+                // Compared decoded: the WebView may spell the escapes in the path its own way.
+                val pagePath = document.url.toUri().path
                 wv.webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(
                         view: WebView, request: WebResourceRequest
                     ): WebResourceResponse? = when (request.url.scheme) {
                         // Any web request that is not the book or a bundled font is
                         // refused, so a chapter cannot reach the network.
-                        "http", "https" -> assets.shouldInterceptRequest(request.url) ?: refused()
-                        // The chapter itself arrives as a data: URL. file: and content:
-                        // are switched off in the settings below.
+                        "http", "https" ->
+                            if (request.isForMainFrame && request.url.host == ReaderOrigin.HOST && request.url.path == pagePath) chapterResponse(page)
+                            else assets.shouldInterceptRequest(request.url) ?: refused()
+                        // file: and content: are switched off in the settings below.
                         else -> null
                     }
 
@@ -351,9 +361,7 @@ private fun ChapterPageView(
                         wv.post { if (isActive) latestEvents.onScroll(fraction, span) }
                     }
                 }, "Android")
-                wv.loadDataWithBaseURL(
-                    document.url, chapterDocument(document.html, css), "text/html", "UTF-8", null
-                )
+                wv.loadUrl(document.url)
             }
         },
         update = { wv ->
@@ -457,6 +465,12 @@ private class ReaderWebView(context: android.content.Context) : WebView(context)
         const val MENU_BASE = 0x5EAD
     }
 }
+
+private fun chapterResponse(page: ByteArray) = WebResourceResponse(
+    "text/html", "utf-8", 200, "OK",
+    mapOf("Content-Security-Policy" to BOOK_CONTENT_POLICY, "Cache-Control" to "no-store"),
+    ByteArrayInputStream(page),
+)
 
 private fun refused() = WebResourceResponse(
     "text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0))

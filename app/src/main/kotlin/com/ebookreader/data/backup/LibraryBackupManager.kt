@@ -84,6 +84,8 @@ class LibraryBackupManager @Inject constructor(
         val sessionsAdded: Int,
         /** Book files in the backup that could not be read, and were left out. */
         val booksSkipped: Int = 0,
+        /** The backup's reading history was damaged and was left out. */
+        val historyUnreadable: Boolean = false,
     ) {
         val message: String
             get() = buildList {
@@ -92,6 +94,7 @@ class LibraryBackupManager @Inject constructor(
                 if (booksSkipped > 0) add(if (booksSkipped == 1) "1 could not be read" else "$booksSkipped could not be read")
                 if (bookmarksAdded > 0) add("$bookmarksAdded bookmarks")
                 if (sessionsAdded > 0) add("$sessionsAdded sittings")
+                if (historyUnreadable) add("the reading history in it could not be read")
             }.joinToString(", ")
     }
 
@@ -149,6 +152,9 @@ class LibraryBackupManager @Inject constructor(
                         .put("finishedAt", b.finishedAt)
                         .put("chapterLayout", b.chapterLayout)
                         .put("hasCover", b.coverPath != null)
+                        // Its file was gone when the backup was made: a restore counts it as
+                        // left out instead of dropping it without a word.
+                        .put("fileMissing", includeBooks && !File(b.filePath).isFile)
                 )
             }
         })
@@ -280,17 +286,21 @@ class LibraryBackupManager @Inject constructor(
             zip.closeEntry()
         }
         val root = library ?: throw InvalidBackupException("This file is not an EBook Reader library backup.")
+        skipped += books.withIndex().count { (i, b) -> b.optBoolean("fileMissing") && i !in localIds }
 
+        // Decoded before anything else is written, so a damaged history is reported rather
+        // than quietly giving "0 sittings" as if there were none.
+        val history = stats?.let { runCatching { StatsBackupCodec.decode(it, allowEmpty = true) }.getOrNull() }
         val bookmarksAdded = restoreBookmarks(root, localIds)
         restoreCollections(root, localIds)
-        val sessions = stats?.let {
-            runCatching {
-                statsBackupManager.import(StatsBackupCodec.decode(it), StatsImportMode.MERGE, restoreProgress = true)
-            }.getOrNull()?.sessionsImported
-        } ?: 0
         root.optJSONObject("settings")?.let { restoreSettings(it) }
+        // Last: it commits in a transaction of its own, which the rollback above cannot take
+        // back, so nothing may fail after it.
+        val sessions = history?.let {
+            statsBackupManager.import(it, StatsImportMode.MERGE, restoreProgress = true).sessionsImported
+        } ?: 0
         appScope.launch { textSearch.indexPending() }
-        return Outcome(added.size, matched, bookmarksAdded, sessions, skipped)
+        return Outcome(added.size, matched, bookmarksAdded, sessions, skipped, historyUnreadable = stats != null && history == null)
     }
 
     /**

@@ -30,20 +30,45 @@ object TextFinder {
         return out.toString() to map.copyOf(size)
     }
 
-    /** Every place [query] occurs in [text], in order, at most [limit] of them. */
+    /**
+     * Every place [query] occurs in [text], in order, at most [limit] of them. The text is
+     * searched as the page's script searches it (see ReaderScript's speechIndex): soft
+     * hyphens dropped and each run of whitespace one space, so a phrase across a line or
+     * paragraph break is found here too, and "the 3rd match" is the same match on the page.
+     */
     fun findAll(text: String, query: String, limit: Int = Int.MAX_VALUE): List<IntRange> {
         val q = fold(query.trim().replace(Regex("""\s+"""), " ")).first
         if (q.isEmpty()) return emptyList()
-        val (folded, map) = fold(text)
+        val (flat, flatMap) = collapse(text)
+        val (folded, foldMap) = fold(flat)
         val hits = ArrayList<IntRange>()
         var from = 0
         while (hits.size < limit) {
             val at = folded.indexOf(q, from)
             if (at < 0) break
-            hits += map[at]..map[at + q.length - 1]
+            hits += flatMap[foldMap[at]]..flatMap[foldMap[at + q.length - 1]]
             from = at + q.length
         }
         return hits
+    }
+
+    private val SoftHyphen = Char(0xAD)
+
+    /** [text] without soft hyphens, whitespace runs as one space, ends trimmed; and where each character came from. */
+    private fun collapse(text: String): Pair<String, IntArray> {
+        val out = StringBuilder(text.length)
+        val map = IntArray(text.length)
+        var size = 0
+        var gap = false
+        for (i in text.indices) {
+            val c = text[i]
+            if (c == SoftHyphen) continue
+            if (c.isWhitespace()) { gap = out.isNotEmpty(); continue }
+            if (gap) { out.append(' '); map[size++] = i; gap = false }
+            out.append(c)
+            map[size++] = i
+        }
+        return out.toString() to map.copyOf(size)
     }
 
     /** The words around [range], trimmed to whole words, for a result list. */

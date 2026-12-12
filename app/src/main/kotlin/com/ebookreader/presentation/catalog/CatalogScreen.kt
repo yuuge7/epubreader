@@ -157,10 +157,16 @@ fun CatalogScreen(
                     }
                     if (page.next != null) {
                         item(key = "more") {
-                            // Reaching the foot of the list asks for the next page.
-                            LaunchedEffect(page.entries.size) { viewModel.loadMore() }
+                            // Reaching the foot of the list asks for the next page; after a
+                            // failure, only the button does, so a dead network is not retried
+                            // in a loop.
+                            LaunchedEffect(page.entries.size) { if (!page.loadMoreFailed) viewModel.loadMore() }
                             Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                                if (page.loadMoreFailed) {
+                                    OutlinedButton(onClick = viewModel::loadMore) { Text("Load more") }
+                                } else {
+                                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                                }
                             }
                         }
                     }

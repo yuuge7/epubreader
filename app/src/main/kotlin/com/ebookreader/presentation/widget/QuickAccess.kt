@@ -4,6 +4,7 @@ import androidx.core.graphics.scale
 import androidx.core.graphics.createBitmap
 import android.app.PendingIntent
 import android.content.Context
+import android.util.Log
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -26,6 +27,7 @@ import com.ebookreader.domain.model.ReadingStatus
 import com.ebookreader.domain.repository.BookRepository
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
 import javax.inject.Inject
@@ -57,7 +59,8 @@ object BookShortcuts {
             ShortcutInfoCompat.Builder(context, "book_${book.id}")
                 .setShortLabel(book.title.take(24))
                 .setLongLabel(book.title.take(40))
-                .setIcon(iconFor(book))
+                // A cover that will not decode gets the plain icon, not a crash.
+                .setIcon(runCatching { iconFor(book) }.getOrElse { plainIcon(book) })
                 .setIntent(openBookIntent(context, book.id))
                 .setRank(rank)
                 .build()
@@ -112,7 +115,16 @@ class ContinueReadingTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
         appScope.launch {
-            val book = current()
+            // The tile is refreshed from a shared app scope: a failure here must not take
+            // the whole app down, it just leaves the tile as it was.
+            val book = try {
+                current()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("ContinueReadingTile", "Could not read the current book", e)
+                return@launch
+            }
             bookId = book?.id
             val tile = qsTile ?: return@launch
             tile.label = book?.title?.take(30) ?: getString(R.string.tile_label)

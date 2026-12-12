@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,12 +95,17 @@ fun LibraryScreen(
     BackHandler(enabled = uiState.isSelecting) { viewModel.clearSelection() }
     BackHandler(enabled = uiState.isSearchActive && !uiState.isSelecting) { viewModel.toggleSearch() }
 
-    var bookForOptions by remember { mutableStateOf<Book?>(null) }
-    var bookToEdit by remember { mutableStateOf<Book?>(null) }
-    var confirmDelete by remember { mutableStateOf(false) }
-    var pickCollection by remember { mutableStateOf(false) }
-    var newCollection by remember { mutableStateOf(false) }
-    var collectionToEdit by remember { mutableStateOf<BookCollection?>(null) }
+    // By id and saveable, so an open dialog (and what is typed in it) survives rotating;
+    // a book or shelf that has gone since closes its dialog.
+    var bookForOptionsId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var bookToEditId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var pickCollection by rememberSaveable { mutableStateOf(false) }
+    var newCollection by rememberSaveable { mutableStateOf(false) }
+    var collectionToEditId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val bookForOptions = bookForOptionsId?.let { id -> uiState.books.firstOrNull { it.id == id } }
+    val bookToEdit = bookToEditId?.let { id -> uiState.books.firstOrNull { it.id == id } }
+    val collectionToEdit = collectionToEditId?.let { id -> uiState.collections.firstOrNull { it.id == id } }
 
     val onBookClick: (Book) -> Unit = { book ->
         if (uiState.isSelecting) viewModel.toggleSelection(book) else onOpenBook(book)
@@ -129,7 +135,7 @@ fun LibraryScreen(
                     onSelectAll = viewModel::selectAll,
                     onDelete = { confirmDelete = true },
                     onMore = if (uiState.selection.size == 1) {
-                        { bookForOptions = uiState.books.firstOrNull { it.id in uiState.selection } }
+                        { bookForOptionsId = uiState.books.firstOrNull { it.id in uiState.selection }?.id }
                     } else null,
                 )
                 else -> LibraryTopBar(
@@ -172,7 +178,7 @@ fun LibraryScreen(
                     collections = uiState.collections,
                     onFilterSelected = viewModel::setFilter,
                     onCollectionSelected = viewModel::openCollection,
-                    onCollectionLongPress = { collectionToEdit = it },
+                    onCollectionLongPress = { collectionToEditId = it.id },
                     onNewCollection = { newCollection = true },
                 )
             }
@@ -207,7 +213,11 @@ fun LibraryScreen(
                     uiState.selectedCollection != null -> EmptyMessage(
                         "This collection is empty. Long-press books in the library to add them."
                     )
-                    uiState.selectedFilter != FilterOption.ALL -> EmptyMessage("No books here yet")
+                    uiState.selectedFilter != FilterOption.ALL -> EmptyMessage(
+                        filterEmptyText(uiState.selectedFilter),
+                        action = "Show all books",
+                        onAction = { viewModel.setFilter(FilterOption.ALL) },
+                    )
                     else -> EmptyLibraryPlaceholder(onImport = launchImport)
                 }
                 settings.isGridView && !uiState.isSearchActive -> LazyVerticalGrid(
@@ -264,7 +274,7 @@ fun LibraryScreen(
     bookForOptions?.let { book ->
         BookOptionsSheet(
             book = book,
-            onEdit = { bookToEdit = book },
+            onEdit = { bookToEditId = book.id },
             onToggleFavorite = { viewModel.toggleFavorite(book) },
             onAddToCollection = { pickCollection = true },
             onShowStats = { onOpenBookStats(book) },
@@ -272,7 +282,7 @@ fun LibraryScreen(
             onMarkAsFinished = { viewModel.markAsFinished(book) },
             onMarkAsUnread = { viewModel.markAsUnread(book) },
             onDelete = { confirmDelete = true },
-        ) { bookForOptions = null }
+        ) { bookForOptionsId = null }
     }
 
     bookToEdit?.let { book ->
@@ -280,10 +290,10 @@ fun LibraryScreen(
             book = book,
             onSave = { title, author, series, index ->
                 viewModel.updateBookDetails(book, title, author, series, index)
-                bookToEdit = null
+                bookToEditId = null
                 viewModel.clearSelection()
             },
-            onDismiss = { bookToEdit = null }
+            onDismiss = { bookToEditId = null }
         )
     }
 
@@ -331,9 +341,9 @@ fun LibraryScreen(
             title = "Collection",
             initial = shelf.name,
             confirm = "Rename",
-            onConfirm = { viewModel.renameCollection(shelf.id, it); collectionToEdit = null },
-            onDismiss = { collectionToEdit = null },
-            onDelete = { viewModel.deleteCollection(shelf.id); collectionToEdit = null },
+            onConfirm = { viewModel.renameCollection(shelf.id, it); collectionToEditId = null },
+            onDismiss = { collectionToEditId = null },
+            onDelete = { viewModel.deleteCollection(shelf.id); collectionToEditId = null },
         )
     }
 }
@@ -720,7 +730,7 @@ private fun BookGridItem(
     Column(
         modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")
             .semantics { this.selected = selected }
     ) {
         Box {
@@ -758,7 +768,7 @@ private fun BookListItem(
         selected = selected,
         modifier = modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")
             .semantics { this.selected = selected }
     ) {
         Row(
@@ -939,7 +949,7 @@ private fun NameDialog(
     onDismiss: () -> Unit,
     onDelete: (() -> Unit)? = null,
 ) {
-    var name by remember { mutableStateOf(initial) }
+    var name by rememberSaveable(initial) { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -967,10 +977,24 @@ private fun NameDialog(
 }
 
 @Composable
-private fun EmptyMessage(text: String) {
+private fun EmptyMessage(text: String, action: String? = null, onAction: () -> Unit = {}) {
     Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-        Text(text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(text, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (action != null) OutlinedButton(onClick = onAction) { Text(action) }
+        }
     }
+}
+
+/** What an empty filter says: the library has books, just none of these. */
+private fun filterEmptyText(filter: FilterOption): String = when (filter) {
+    FilterOption.FAVORITES -> "No favourites yet"
+    FilterOption.READING -> "Nothing being read right now"
+    FilterOption.FINISHED -> "No finished books yet"
+    FilterOption.EPUB -> "No EPUB books"
+    FilterOption.PDF -> "No PDFs"
+    FilterOption.COMIC -> "No comics"
+    FilterOption.ALL -> "No books here yet"
 }
 
 @Composable

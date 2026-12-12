@@ -35,11 +35,11 @@ class FormatConverters @Inject constructor(
     fun convert(kind: SourceKind, source: File, displayName: String, output: File): ConvertedBook {
         val fallback = baseName(displayName)
         return when (kind) {
-            SourceKind.TXT -> epub(TxtConverter.convert(source.readBytes(), fallback), output)
-            SourceKind.MARKDOWN -> epub(MarkdownConverter.convert(source.readBytes(), fallback), output)
-            SourceKind.FB2 -> epub(Fb2Converter.convert(source.readBytes(), fallback), output)
-            SourceKind.FB2_ZIP -> epub(Fb2Converter.convertZip(source.readBytes(), fallback), output)
-            SourceKind.MOBI, SourceKind.AZW3 -> epub(MobiConverter.convert(source.readBytes(), fallback), output)
+            SourceKind.TXT -> epub(TxtConverter.convert(read(source, MAX_TEXT_BYTES), fallback), output)
+            SourceKind.MARKDOWN -> epub(MarkdownConverter.convert(read(source, MAX_TEXT_BYTES), fallback), output)
+            SourceKind.FB2 -> epub(Fb2Converter.convert(read(source, MAX_TEXT_BYTES), fallback), output)
+            SourceKind.FB2_ZIP -> epub(Fb2Converter.convertZip(read(source, MAX_TEXT_BYTES), fallback), output)
+            SourceKind.MOBI, SourceKind.AZW3 -> epub(MobiConverter.convert(read(source, MAX_KINDLE_BYTES), fallback), output)
             SourceKind.CBR -> {
                 ComicArchives.cbrToCbz(source, output)
                 describeComic(output)
@@ -77,6 +77,24 @@ class FormatConverters @Inject constructor(
             title = book.title, author = book.author, coverPath = cover,
             series = book.series, seriesIndex = book.seriesIndex,
         )
+    }
+
+    /**
+     * The whole of [file], which the converters work on in memory; refused past [limit],
+     * where it would run the app out of memory rather than fail with a reason.
+     */
+    private fun read(file: File, limit: Long): ByteArray {
+        if (file.length() > limit) {
+            throw IllegalArgumentException("This file is too large to convert (over ${limit shr 20} MB)")
+        }
+        return file.readBytes()
+    }
+
+    private companion object {
+        /** Text, Markdown and FB2: far more than any novel; the text is held several times over. */
+        const val MAX_TEXT_BYTES = 32L shl 20
+        /** Kindle books carry their images. */
+        const val MAX_KINDLE_BYTES = 96L shl 20
     }
 
     private fun baseName(fileName: String): String =

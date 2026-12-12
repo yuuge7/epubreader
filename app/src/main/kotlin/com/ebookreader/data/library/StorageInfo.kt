@@ -46,11 +46,19 @@ class StorageInfo @Inject constructor(
         )
     }
 
+    /**
+     * Cache entries that belong to work that may be running, whose owners delete them:
+     * an import's staging copy, a book being unpacked, catalogue downloads, the open
+     * comic's pages, and the database's lock file.
+     */
+    private fun inUse(name: String): Boolean =
+        name.startsWith("import_") || ".part" in name || name == "downloads" || name == "comic" ||
+            name.endsWith(".lck")
+
     /** Empties the cache; returns how many bytes that freed. */
     suspend fun clearCache(): Long = withContext(Dispatchers.IO) {
         val before = context.cacheDir.size() + (context.externalCacheDir?.size() ?: 0L)
-        // Staging copies of an import that is running are the importer's to delete.
-        context.cacheDir.listFiles().orEmpty().filterNot { it.name.startsWith("import_") }.forEach { it.deleteRecursively() }
+        context.cacheDir.listFiles().orEmpty().filterNot { inUse(it.name) }.forEach { it.deleteRecursively() }
         context.externalCacheDir?.listFiles().orEmpty().forEach { it.deleteRecursively() }
         val after = context.cacheDir.size() + (context.externalCacheDir?.size() ?: 0L)
         (before - after).coerceAtLeast(0L)

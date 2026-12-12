@@ -91,17 +91,24 @@ class FolderSync @Inject constructor(
             try {
                 val file = syncFile(folder)
                     ?: return@withContext Result.Failed("The sync folder can't be reached. Choose it again.")
-                val remote = context.contentResolver.openInputStream(file.uri)
-                    ?.use { it.readBytes().decodeToString() }
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let(StatsBackupCodec::decode)
+                val tree = DocumentFile.fromTreeUri(context, folder.toUri())
+                // A write cut short leaves its complete copy beside the file: that one is
+                // what the last sync meant to write.
+                val pending = tree?.findFile(PENDING_NAME)
+                val remote = pending?.let { runCatching { readSyncFile(it) }.getOrNull() }
+                    ?: readSyncFile(file)
                 val imported = remote?.let { backupManager.import(it, StatsImportMode.MERGE, restoreProgress = true) }
                 val merged = withOthers(backupManager.export(), remote)
-                if (remote == null || !sameContent(merged, remote)) {
+                if (remote == null || !sameContent(merged, remote) || pending != null) {
+                    val bytes = StatsBackupCodec.encode(merged).toByteArray()
+                    // The whole new file goes beside the old one first, so a write that is
+                    // cut short (the app killed, the disk full) leaves one complete copy;
+                    // the next sync takes it from there.
+                    val side = pending ?: tree?.createFile(StatsBackupCodec.MIME_TYPE, PENDING_NAME)
+                    side?.let { write(it, bytes) }
                     // "wt" truncates: a shorter file must not keep the tail of the longer one.
-                    context.contentResolver.openOutputStream(file.uri, "wt")
-                        ?.use { it.write(StatsBackupCodec.encode(merged).toByteArray()) }
-                        ?: return@withContext Result.Failed("The sync file could not be written.")
+                    if (!write(file, bytes)) return@withContext Result.Failed("The sync file could not be written.")
+                    side?.delete()
                 }
                 val now = System.currentTimeMillis()
                 prefs.edit { putLong(KEY_LAST_SYNC, now) }
@@ -145,6 +152,15 @@ class FolderSync @Inject constructor(
             merged.sessions.toSet() == remote.sessions.toSet() &&
             merged.highlights.toSet() == remote.highlights.toSet()
 
+    private fun readSyncFile(doc: DocumentFile): StatsBackup? =
+        context.contentResolver.openInputStream(doc.uri)
+            ?.use { it.readBytes().decodeToString() }
+            ?.takeIf { it.isNotBlank() }
+            ?.let { StatsBackupCodec.decode(it, allowEmpty = true) }
+
+    private fun write(doc: DocumentFile, bytes: ByteArray): Boolean =
+        context.contentResolver.openOutputStream(doc.uri, "wt")?.use { it.write(bytes); true } ?: false
+
     private fun forget() {
         prefs.edit { remove(KEY_FILE).remove(KEY_LAST_SYNC) }
         _lastSyncAt.value = null
@@ -153,6 +169,8 @@ class FolderSync @Inject constructor(
     companion object {
         /** The name sync tools and the reader see in the folder. */
         const val FILE_NAME = "ebook-reader-sync.json"
+        /** The next version of [FILE_NAME] while it is being written. */
+        private const val PENDING_NAME = "ebook-reader-sync.pending.json"
         private const val KEY_FILE = "file"
         private const val KEY_LAST_SYNC = "last_sync_at"
         private const val ACCESS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION

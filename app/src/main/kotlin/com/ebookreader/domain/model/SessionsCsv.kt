@@ -35,7 +35,13 @@ object SessionsCsv {
         return out.toString()
     }
 
-    internal fun quote(field: String): String =
-        if (field.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) "\"" + field.replace("\"", "\"\"") + "\""
-        else field
+    internal fun quote(field: String): String {
+        // A title starting with = + - @ (or a tab/CR) would run as a formula when the file
+        // is opened in a spreadsheet; a leading apostrophe keeps it plain text.
+        val safe = if (field.firstOrNull()?.let { it in FORMULA_STARTS } == true) "'$field" else field
+        return if (safe.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) "\"" + safe.replace("\"", "\"\"") + "\""
+        else safe
+    }
+
+    private const val FORMULA_STARTS = "=+-@\t\r"
 }

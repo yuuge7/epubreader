@@ -505,14 +505,22 @@ private fun ReaderPages(
     Box(modifier.fillMaxSize()) {
         window.forEach { index ->
             key(index) {
-                val document = remember { viewModel.chapterDocument(index) }
-                if (document != null) {
+                val document by produceState<ChapterDocument?>(null) { value = viewModel.chapterDocument(index) }
+                document?.let { document ->
                     DisposableEffect(Unit) {
                         onDispose {
                             pages.remove(index)
                         }
                     }
                     val active = index == current
+                    // Scroll reports carry their chapter, so one from a page being left is
+                    // not taken for the chapter just opened.
+                    val pageEvents = remember(index, events) {
+                        object : PageEvents by events {
+                            override fun onScroll(fraction: Float, span: Float) =
+                                viewModel.updateScrollProgress(index, fraction, span)
+                        }
+                    }
                     val chapterHighlights = remember(state.highlights, index) {
                         state.highlights.filter { it.chapterIndex == index }
                     }
@@ -526,11 +534,12 @@ private fun ReaderPages(
                         assets = assets,
                         paper = colors.paper,
                         autoScroll = autoScroll,
-                        events = events,
+                        events = pageEvents,
                         onReady = { handle ->
                             pages[index] = handle
                             viewModel.onPageReady(index)
                         },
+                        onHandleLost = { pages.remove(index) },
                         modifier = Modifier
                             .fillMaxSize()
                             .zIndex(if (active) 1f else 0f),

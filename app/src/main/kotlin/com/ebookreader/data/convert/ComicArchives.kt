@@ -77,13 +77,28 @@ object ComicArchives {
                     val name = uniqueEntryName(safeEntryName(header.fileName), taken)
                     if (!isPage(name) && !name.endsWith("ComicInfo.xml", true)) continue
                     taken += name.lowercase()
-                    val bytes = java.io.ByteArrayOutputStream().also { archive.extractFile(header, it) }.toByteArray()
+                    // The size a header states comes from the file; the stream enforces it too.
+                    if (header.fullUnpackSize > MAX_PAGE_BYTES) throw IllegalArgumentException("A page in this comic is too large")
+                    val sink = CappedBuffer(MAX_PAGE_BYTES)
+                    archive.extractFile(header, sink)
+                    val bytes = sink.toByteArray()
                     zip.putStored(name, bytes)
                     if (isPage(name)) pages++
                 }
                 if (pages == 0) throw IllegalArgumentException("There are no pages in this comic")
             }
         }
+    }
+
+    /** One page past this is not an image anyone drew: refused before it fills memory. */
+    private const val MAX_PAGE_BYTES = 64L shl 20
+
+    private class CappedBuffer(private val limit: Long) : java.io.ByteArrayOutputStream() {
+        private fun check(more: Int) {
+            if (size() + more.toLong() > limit) throw IllegalArgumentException("A page in this comic is too large")
+        }
+        override fun write(b: Int) { check(1); super.write(b) }
+        override fun write(b: ByteArray, off: Int, len: Int) { check(len); super.write(b, off, len) }
     }
 
     /**

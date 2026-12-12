@@ -98,9 +98,12 @@ object StatsBackupCodec {
     }
 
     /**
+     * @param allowEmpty take a backup with no books and no sessions. The sync file is one:
+     *   a device that syncs before it has read anything writes it so, and refusing it made
+     *   every later sync report the file as damaged, for good.
      * @throws InvalidBackupException if the file is not a stats backup this build understands.
      */
-    fun decode(json: String): StatsBackup {
+    fun decode(json: String, allowEmpty: Boolean = false): StatsBackup {
         val root = try {
             JSONObject(json)
         } catch (e: Exception) {
@@ -175,7 +178,7 @@ object StatsBackupCodec {
             )
         }.filter { it.bookTitle.isNotBlank() && it.chapterIndex >= 0 && it.endOffset > it.startOffset && it.startOffset >= 0 }
 
-        if (books.isEmpty() && sessions.isEmpty()) {
+        if (!allowEmpty && books.isEmpty() && sessions.isEmpty()) {
             throw InvalidBackupException("Backup contains no readable stats.")
         }
 

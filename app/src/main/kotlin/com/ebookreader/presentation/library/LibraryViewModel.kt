@@ -12,6 +12,7 @@ import com.ebookreader.domain.repository.BookTextSearch
 import com.ebookreader.domain.repository.CollectionRepository
 import com.ebookreader.domain.repository.SettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.*
@@ -312,7 +313,10 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun renameCollection(id: Long, name: String) {
-        viewModelScope.launch { collectionRepository.renameCollection(id, name) }
+        viewModelScope.launch {
+            runCatching { collectionRepository.renameCollection(id, name) }
+                .onFailure { if (it is CancellationException) throw it; say(it.message ?: "Could not rename the collection") }
+        }
     }
 
     fun deleteCollection(id: Long) {
@@ -329,10 +333,9 @@ class LibraryViewModel @Inject constructor(
 
     fun updateBookDetails(book: Book, newTitle: String, newAuthor: String, series: String?, seriesIndex: Float?) {
         viewModelScope.launch {
-            // Re-read first: the list snapshot can be stale, and writing the whole row
-            // from it would roll back reading progress saved since the screen loaded.
-            val fresh = bookRepository.getBookById(book.id) ?: book
-            bookRepository.updateBook(fresh.copy(title = newTitle, author = newAuthor))
+            // Only these columns: writing the whole row would roll back reading progress
+            // saved since the list was loaded.
+            bookRepository.updateTitleAndAuthor(book.id, newTitle, newAuthor)
             bookRepository.updateSeries(book.id, series, seriesIndex)
         }
     }

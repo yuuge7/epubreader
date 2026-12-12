@@ -8,6 +8,8 @@
 keystore.properties
 # Base64 export of the keystore, produced when setting up CI secrets.
 *.b64
+*BASE64*.txt
+*base64*.txt
 
 # ── Gradle ────────────────────────────────────────────────────────────────────
 .gradle/

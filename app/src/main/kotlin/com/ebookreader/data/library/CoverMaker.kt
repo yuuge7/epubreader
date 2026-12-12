@@ -27,7 +27,7 @@ class CoverMaker @Inject constructor(
         val source = File(sourcePath)
         if (!source.isFile) return null
         val ext = source.extension.ifBlank { "jpg" }
-        val dest = File(coversDir, "${bookFileName.substringBeforeLast(".")}_cover.$ext")
+        val dest = File(coversDir, "${stem(bookFileName)}_cover.$ext")
         source.copyTo(dest, overwrite = true)
         dest.absolutePath
     }.getOrNull()
@@ -70,21 +70,30 @@ class CoverMaker @Inject constructor(
      * time, so a cover shown before is never served from an image cache in its place.
      */
     fun customCover(image: ByteArray, bookFileName: String): String? =
-        imageCover(image, "${bookFileName.substringBeforeLast(".")}_custom_${System.currentTimeMillis()}.jpg")
+        imageCover(image, "${bookFileName}_custom_${System.currentTimeMillis()}")
 
     /** The cover the book itself carries again: an EPUB's image, a PDF's first page. */
     fun originalCover(file: File, epubCover: ByteArray?): String? = when {
-        epubCover != null -> imageCover(epubCover, "${file.nameWithoutExtension}_${System.currentTimeMillis()}.jpg")
+        epubCover != null -> imageCover(epubCover, "${file.name}_${System.currentTimeMillis()}")
         file.extension.equals("pdf", ignoreCase = true) -> pdfCover(file)
         else -> null
     }
 
     private fun save(bitmap: Bitmap, bookFileName: String): String {
-        val dest = File(coversDir, "${bookFileName.substringBeforeLast(".")}_cover.jpg")
-        dest.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-        bitmap.recycle()
+        val dest = File(coversDir, "${stem(bookFileName)}_cover.jpg")
+        try {
+            dest.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        } finally {
+            bitmap.recycle()
+        }
         return dest.absolutePath
     }
+
+    /**
+     * The book's whole file name, extension included, made safe for a file name: "Dune.epub"
+     * and "Dune.pdf" each keep a cover of their own instead of overwriting one another's.
+     */
+    private fun stem(bookFileName: String): String = bookFileName.replace('.', '_')
 
     private companion object {
         /** Wide enough for the largest place a cover is shown, the continue-reading card. */

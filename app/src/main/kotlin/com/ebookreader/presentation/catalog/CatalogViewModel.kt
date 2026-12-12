@@ -1,6 +1,7 @@
 package com.ebookreader.presentation.catalog
 
 import android.content.Context
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ebookreader.data.library.BookImporter
@@ -40,6 +41,8 @@ data class CatalogPage(
     val searchTemplate: String? = null,
     val isLoading: Boolean = true,
     val isLoadingMore: Boolean = false,
+    /** The next page could not be loaded; the foot of the list offers to try again. */
+    val loadMoreFailed: Boolean = false,
     val error: String? = null,
 )
 
@@ -70,18 +73,37 @@ class CatalogViewModel @Inject constructor(
     private val importer: BookImporter,
     private val settingsRepository: SettingsRepository,
     @param:ApplicationScope private val appScope: CoroutineScope,
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CatalogUiState())
     val uiState: StateFlow<CatalogUiState> = _uiState.asStateFlow()
 
+    // One entry per address: a catalogue saved twice (or one that repeats a built-in one,
+    // as older versions allowed) would otherwise break the list, which keys on the address.
     val catalogs: StateFlow<List<OpdsCatalog>> = settingsRepository.getSettings()
-        .map { BuiltInCatalogs + it.catalogs }
+        .map { s -> (BuiltInCatalogs + s.catalogs).distinctBy { catalogKey(it.url) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BuiltInCatalogs)
 
     /** Loading the open page, or more of it; only ever one at a time. */
     private var loadJob: Job? = null
     private var nextPageId = 0L
+
+    init {
+        // The pages walked to, back after the process was ended in the background. Only the
+        // page on top is loaded now; the others load when Back reaches them.
+        val urls = savedState.get<ArrayList<String>>(KEY_URLS).orEmpty()
+        val titles = savedState.get<ArrayList<String>>(KEY_TITLES).orEmpty()
+        if (urls.isNotEmpty() && urls.size == titles.size) {
+            _uiState.update { s -> s.copy(pages = urls.indices.map { i -> CatalogPage(nextPageId++, urls[i], titles[i]) }) }
+            _uiState.value.current?.let(::load)
+        }
+    }
+
+    private fun saveStack(pages: List<CatalogPage>) {
+        savedState[KEY_URLS] = ArrayList(pages.map { it.url })
+        savedState[KEY_TITLES] = ArrayList(pages.map { it.title })
+    }
 
     fun openCatalog(catalog: OpdsCatalog) = push(catalog.url, catalog.title)
 
@@ -102,22 +124,35 @@ class CatalogViewModel @Inject constructor(
         if (_uiState.value.pages.isEmpty()) return false
         loadJob?.cancel()
         _uiState.update { it.copy(pages = it.pages.dropLast(1)) }
+        saveStack(_uiState.value.pages)
+        // A page whose load was cut short by opening another one (or that came back after
+        // the process ended) is loaded now that it shows again.
+        _uiState.value.current?.takeIf { it.isLoading || it.isLoadingMore }?.let { page ->
+            updatePage(page.id) { it.copy(isLoadingMore = false) }
+            if (page.isLoading) load(page)
+        }
         return true
     }
 
     fun retry() {
         val page = _uiState.value.current ?: return
-        _uiState.update { it.copy(pages = it.pages.dropLast(1)) }
-        push(page.url, page.title)
+        updatePage(page.id) { it.copy(isLoading = true, error = null) }
+        load(page)
     }
 
     private fun push(url: String, title: String) {
         val inherited = _uiState.value.current?.searchTemplate
-        val id = nextPageId++
-        _uiState.update { it.copy(pages = it.pages + CatalogPage(id, url, title, searchTemplate = inherited)) }
+        val page = CatalogPage(nextPageId++, url, title, searchTemplate = inherited)
+        _uiState.update { it.copy(pages = it.pages + page) }
+        saveStack(_uiState.value.pages)
+        load(page)
+    }
+
+    private fun load(page: CatalogPage) {
+        val id = page.id
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            val result = runCatching { client.feed(url) }
+            val result = runCatching { client.feed(page.url) }
             val feed = result.getOrElse { e ->
                 if (e is CancellationException) throw e
                 updatePage(id) { it.copy(isLoading = false, error = e.message ?: "This page could not be loaded") }
@@ -126,11 +161,14 @@ class CatalogViewModel @Inject constructor(
             updatePage(id) {
                 it.copy(
                     title = feed.title.ifBlank { it.title },
-                    entries = feed.entries,
+                    // The list keys on the entry id: a feed that repeats one must not break it.
+                    entries = feed.entries.distinctBy { e -> e.id },
                     next = feed.next,
                     isLoading = false,
+                    error = null,
                 )
             }
+            saveStack(_uiState.value.pages)
             // The search address can take one more request to find; the page shows first.
             client.searchTemplate(feed)?.let { template -> updatePage(id) { it.copy(searchTemplate = template) } }
         }
@@ -140,17 +178,23 @@ class CatalogViewModel @Inject constructor(
         val page = _uiState.value.current ?: return
         val next = page.next ?: return
         if (page.isLoadingMore || page.isLoading) return
-        updatePage(page.id) { it.copy(isLoadingMore = true) }
+        updatePage(page.id) { it.copy(isLoadingMore = true, loadMoreFailed = false) }
         loadJob = viewModelScope.launch {
-            val feed = runCatching { client.feed(next) }.getOrElse { e ->
-                if (e is CancellationException) throw e
+            try {
+                val feed = runCatching { client.feed(next) }.getOrElse { e ->
+                    if (e is CancellationException) throw e
+                    updatePage(page.id) { it.copy(loadMoreFailed = true) }
+                    _uiState.update { it.copy(message = e.message) }
+                    return@launch
+                }
+                updatePage(page.id) { p ->
+                    val seen = p.entries.mapTo(HashSet()) { it.id }
+                    p.copy(entries = p.entries + feed.entries.distinctBy { it.id }.filter { it.id !in seen }, next = feed.next)
+                }
+            } finally {
+                // Also when the load is cancelled by opening another page: coming Back must
+                // be able to ask again.
                 updatePage(page.id) { it.copy(isLoadingMore = false) }
-                _uiState.update { it.copy(message = e.message) }
-                return@launch
-            }
-            updatePage(page.id) { p ->
-                val seen = p.entries.mapTo(HashSet()) { it.id }
-                p.copy(entries = p.entries + feed.entries.filter { it.id !in seen }, next = feed.next, isLoadingMore = false)
             }
         }
     }
@@ -199,7 +243,14 @@ class CatalogViewModel @Inject constructor(
 
     /** Checks that [url] is a catalogue, then keeps it under its own title. */
     fun addCatalog(url: String) {
-        val address = url.trim().let { if ("://" in it) it else "https://$it" }
+        val address = normalizeCatalogUrl(url) ?: run {
+            _uiState.update { it.copy(message = "That is not a web address") }
+            return
+        }
+        catalogs.value.firstOrNull { catalogKey(it.url) == catalogKey(address) }?.let { known ->
+            _uiState.update { it.copy(message = "“${known.title}” is already in the list") }
+            return
+        }
         _uiState.update { it.copy(isAddingCatalog = true) }
         viewModelScope.launch {
             val feed = runCatching { client.feed(address) }.getOrElse { e ->
@@ -209,7 +260,8 @@ class CatalogViewModel @Inject constructor(
             }
             val title = feed.title.ifBlank { address.substringAfter("://").substringBefore('/') }
             settingsRepository.editSettings { s ->
-                if (s.catalogs.any { it.url == address }) s else s.copy(catalogs = s.catalogs + OpdsCatalog(title, address))
+                val known = (BuiltInCatalogs + s.catalogs).any { catalogKey(it.url) == catalogKey(address) }
+                if (known) s else s.copy(catalogs = s.catalogs + OpdsCatalog(title, address))
             }
             _uiState.update { it.copy(isAddingCatalog = false, message = "Added “$title”") }
         }
@@ -227,5 +279,30 @@ class CatalogViewModel @Inject constructor(
         val BuiltInCatalogs = listOf(
             OpdsCatalog("Project Gutenberg", "https://www.gutenberg.org/ebooks.opds/"),
         )
+
+        private const val KEY_URLS = "catalog_page_urls"
+        private const val KEY_TITLES = "catalog_page_titles"
+
+        /**
+         * [input] as an http(s) address with a host, "https://" assumed when no scheme is
+         * typed; null for anything else (ftp:, file:, a bare word with no dot).
+         */
+        internal fun normalizeCatalogUrl(input: String): String? {
+            val text = input.trim()
+            if (text.isEmpty() || text.any { it.isWhitespace() }) return null
+            val withScheme = if ("://" in text) text else "https://$text"
+            val uri = runCatching { java.net.URI(withScheme) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase()
+            if (scheme != "http" && scheme != "https") return null
+            val host = uri.host?.takeIf { it.isNotBlank() && '.' in it } ?: return null
+            return withScheme.replaceFirst(uri.scheme, scheme).replaceFirst(uri.host, host.lowercase())
+        }
+
+        /** Two addresses that name the same catalogue: scheme, host case and a final slash aside. */
+        internal fun catalogKey(url: String): String =
+            url.trim().substringAfter("://").trimEnd('/').let { rest ->
+                val host = rest.substringBefore('/')
+                host.lowercase() + rest.removePrefix(host)
+            }
     }
 }

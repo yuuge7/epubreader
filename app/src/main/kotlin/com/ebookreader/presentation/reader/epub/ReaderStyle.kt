@@ -194,9 +194,25 @@ internal fun chapterDocument(html: String, css: String): String =
         BOOK_SCRIPT_POLICY,
     )
 
-/** No script, plugin or form from the book itself. */
+/**
+ * No script, plugin or form from the book itself, and no connection anywhere: connect-src
+ * covers fetch, XMLHttpRequest, WebSocket and EventSource, which the request interceptor
+ * does not see (WebSockets never reach it). The reader's own script is not affected; it is
+ * run by the app, not loaded by the page.
+ */
+private const val BOOK_META_POLICY =
+    "script-src 'none'; object-src 'none'; form-action 'none'; connect-src 'none'; " +
+        "worker-src 'none'; base-uri 'none'"
+
+/** The policy sent as the page's header; frame-ancestors only counts there. */
+internal const val BOOK_CONTENT_POLICY = "$BOOK_META_POLICY; frame-ancestors 'none'"
+
+/**
+ * The same policy in the page as well, for a page shown without its header. A <meta>
+ * policy ignores frame-ancestors (and logs a warning for it), so it is left out here.
+ */
 internal const val BOOK_SCRIPT_POLICY =
-    """<meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; form-action 'none'">"""
+    """<meta http-equiv="Content-Security-Policy" content="$BOOK_META_POLICY">"""
 
 /** Yellow, green, blue, pink: one alpha laid over any page keeps the text readable. */
 private val HighlightInks = listOf(

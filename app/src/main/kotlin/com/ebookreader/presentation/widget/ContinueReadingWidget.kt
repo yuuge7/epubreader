@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.util.Log
 import android.widget.RemoteViews
 import com.ebookreader.MainActivity
 import com.ebookreader.R
@@ -16,6 +17,7 @@ import com.ebookreader.domain.model.ReadingCalendar
 import com.ebookreader.domain.model.ReadingStatus
 import com.ebookreader.domain.repository.BookRepository
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -40,6 +42,12 @@ class ContinueReadingWidget : AppWidgetProvider() {
             try {
                 val views = render(context.applicationContext)
                 ids.forEach { manager.updateAppWidget(it, views) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Runs on the shared app scope, where an uncaught failure would crash the
+                // app; the widget just keeps what it showed last.
+                Log.w("ContinueReadingWidget", "Could not refresh the widget", e)
             } finally {
                 pending.finish()
             }

@@ -246,6 +246,14 @@ class BookImporter @Inject constructor(
         } catch (e: Exception) {
             dest.delete()
             return Result.Failed(e.message ?: "Could not import $fileName")
+        } catch (e: OutOfMemoryError) {
+            // A file built to blow up when unpacked (or simply too big) fails this import,
+            // not the app.
+            dest.delete()
+            return Result.Failed("$fileName is too large to open")
+        } catch (e: StackOverflowError) {
+            dest.delete()
+            return Result.Failed("$fileName is nested too deeply to read")
         } finally {
             if (staging != dest) staging.delete()
         }

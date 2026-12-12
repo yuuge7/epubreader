@@ -123,10 +123,15 @@ class ReminderReceiver : BroadcastReceiver() {
                 when (intent.action) {
                     Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> reminders.schedule(goals)
                     ReadingReminders.ACTION_REMIND -> {
-                        reminders.remindIfDue(goals)
+                        // Tomorrow's alarm is set even when today's reminder fails: each one
+                        // sets the next, so one failure would end them for good.
+                        runCatching { reminders.remindIfDue(goals) }
                         reminders.schedule(goals)
                     }
                 }
+            } catch (e: Exception) {
+                // An uncaught error here would take the app down from the background.
+                if (e is kotlinx.coroutines.CancellationException) throw e
             } finally {
                 pending.finish()
             }

@@ -134,6 +134,10 @@ private fun BoxScope.ComicPages(
         if (target != pager.currentPage) scope.launch { pager.animateScrollToPage(target) }
     }
 
+    // A turn by tap lands on a page at fit; the page left behind resets itself only after
+    // the pager has moved on, when its report no longer counts, so clear the latch here.
+    LaunchedEffect(pager.currentPage) { zoomed = false }
+
     HorizontalPager(
         state = pager,
         reverseLayout = rightToLeft,

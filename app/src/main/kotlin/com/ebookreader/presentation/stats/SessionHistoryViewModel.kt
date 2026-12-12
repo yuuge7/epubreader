@@ -1,11 +1,11 @@
 package com.ebookreader.presentation.stats
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ebookreader.domain.model.ReadingSession
 import com.ebookreader.domain.repository.BookRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -42,10 +42,12 @@ data class SessionHistoryUiState(
 
 @HiltViewModel
 class SessionHistoryViewModel @Inject constructor(
-    bookRepository: BookRepository
+    bookRepository: BookRepository,
+    private val savedState: SavedStateHandle
 ) : ViewModel() {
 
-    private val selectedBookId = MutableStateFlow<Long?>(null)
+    // Kept across rotation and process death, like the rest of the screen's choices.
+    private val selectedBookId = savedState.getStateFlow<Long?>(KEY_BOOK, null)
 
     val uiState: StateFlow<SessionHistoryUiState> =
         combine(
@@ -89,7 +91,7 @@ class SessionHistoryViewModel @Inject constructor(
         )
 
     fun selectBook(bookId: Long?) {
-        selectedBookId.value = bookId
+        savedState[KEY_BOOK] = bookId
     }
 
     private fun startOfDay(date: Date): Long = Calendar.getInstance().apply {
@@ -99,4 +101,8 @@ class SessionHistoryViewModel @Inject constructor(
         set(Calendar.SECOND, 0)
         set(Calendar.MILLISECOND, 0)
     }.timeInMillis
+
+    private companion object {
+        const val KEY_BOOK = "history_book_filter"
+    }
 }

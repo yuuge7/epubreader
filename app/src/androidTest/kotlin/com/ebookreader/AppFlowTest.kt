@@ -77,7 +77,7 @@ class AppFlowTest {
 
     @Test
     fun a_book_opened_from_outside_is_imported_and_shows_its_contents() {
-        val book = writeEpub(File(context.cacheDir, "flow-test-${System.nanoTime()}.epub"))
+        val book = writeEpub(File(File(context.cacheDir, "shared").also { it.mkdirs() }, "flow-test-${System.nanoTime()}.epub"))
         // The app opens content:// links only, as other apps send them.
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", book)
         scenario?.onActivity { activity ->

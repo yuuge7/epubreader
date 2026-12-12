@@ -1,6 +1,8 @@
 package com.ebookreader.presentation.library
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.ebookreader.domain.model.formatSeriesIndex
+import com.ebookreader.domain.model.parseSeriesIndex
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -20,12 +22,13 @@ fun EditBookDialog(
     onSave: (title: String, author: String, series: String?, seriesIndex: Float?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var title by remember { mutableStateOf(book.title) }
-    var author by remember { mutableStateOf(book.author) }
-    var series by remember { mutableStateOf(book.series.orEmpty()) }
-    var number by remember { mutableStateOf(book.seriesIndex?.let(::formatSeriesIndex).orEmpty()) }
+    // Saveable: rotating the screen keeps what was typed.
+    var title by rememberSaveable(book.id) { mutableStateOf(book.title) }
+    var author by rememberSaveable(book.id) { mutableStateOf(book.author) }
+    var series by rememberSaveable(book.id) { mutableStateOf(book.series.orEmpty()) }
+    var number by rememberSaveable(book.id) { mutableStateOf(book.seriesIndex?.let(::formatSeriesIndex).orEmpty()) }
     // A number that does not parse is an error rather than silently dropped.
-    val numberValid = number.isBlank() || number.replace(',', '.').toFloatOrNull() != null
+    val numberValid = number.isBlank() || parseSeriesIndex(number) != null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -76,7 +79,7 @@ fun EditBookDialog(
                         title.trim(),
                         author.trim(),
                         series.trim().ifBlank { null },
-                        number.replace(',', '.').toFloatOrNull(),
+                        parseSeriesIndex(number),
                     )
                 },
                 enabled = title.isNotBlank() && numberValid

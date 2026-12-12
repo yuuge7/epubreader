@@ -29,6 +29,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -57,6 +59,8 @@ data class PositionRequest(val position: PagePosition, val id: Long)
 
 /** A place in this book where searched-for words occur. */
 data class InBookHit(
+    /** The search this hit answers; the box may hold another by the time it is tapped. */
+    val query: String,
     val chapterIndex: Int,
     val chapterTitle: String,
     /** Which match in the chapter this is, so the page marks the same one. */
@@ -138,6 +142,7 @@ class EpubReaderViewModel @Inject constructor(
     private companion object {
         /** Don't hit the DB on every scroll callback. */
         const val POSITION_SAVE_INTERVAL_MS = 2_000L
+        const val MAX_CACHED_TEXT_CHARS = 8_000_000L
         /** Scrolled this far into the final chapter counts as "read to the end". */
         const val END_OF_BOOK_FRACTION = 0.98f
         const val MAX_SEARCH_RESULTS = 200
@@ -284,15 +289,23 @@ class EpubReaderViewModel @Inject constructor(
         }
     }
 
-    /** The chapter at [index] as the page shows it. Stable for as long as the book is open. */
-    fun chapterDocument(index: Int): ChapterDocument? {
-        val result = parsed ?: return null
-        val chapter = _uiState.value.chapters.getOrNull(index) ?: return null
+    /**
+     * The chapter at [index] as the page shows it. Stable for as long as the book is open.
+     * Read off the main thread: it is a file read, and after the cache was cleared an unpack
+     * of the whole book.
+     */
+    suspend fun chapterDocument(index: Int): ChapterDocument? = withContext(Dispatchers.IO) {
+        val result = parsed ?: return@withContext null
+        val chapter = _uiState.value.chapters.getOrNull(index) ?: return@withContext null
         val path = result.chapterPaths.getOrNull(index)
-        return ChapterDocument(
-            html = result.chapterHtml(index) ?: MISSING_CHAPTER,
-            url = ReaderOrigin.bookUrl(path ?: chapter.href)
-        )
+        val html = try {
+            result.chapterHtml(index) ?: MISSING_CHAPTER
+        } catch (e: Exception) {
+            MISSING_CHAPTER
+        } catch (e: OutOfMemoryError) {
+            MISSING_CHAPTER
+        }
+        ChapterDocument(html = html, url = ReaderOrigin.bookUrl(path ?: chapter.href))
     }
 
     private fun goToChapter(index: Int, position: PagePosition = PagePosition.Fraction(0f)) {
@@ -398,11 +411,25 @@ class EpubReaderViewModel @Inject constructor(
 
     // ── Search in the book ───────────────────────────────────────────────────
 
-    /** Each chapter's visible text, made when first searched or read aloud. */
+    /**
+     * Each chapter's visible text, made when first searched or read aloud. Kept for repeat
+     * searches, up to [MAX_CACHED_TEXT_CHARS] in all: past that the cache starts again
+     * rather than holding a very long book's whole text.
+     */
     private val chapterTexts = ConcurrentHashMap<Int, String>()
+    private var cachedTextChars = 0L
 
-    private fun chapterText(index: Int): String = chapterTexts.getOrPut(index) {
-        visibleText(parsed?.chapterHtml(index).orEmpty())
+    private fun chapterText(index: Int): String {
+        chapterTexts[index]?.let { return it }
+        val text = visibleText(parsed?.chapterHtml(index).orEmpty())
+        synchronized(chapterTexts) {
+            if (cachedTextChars + text.length > MAX_CACHED_TEXT_CHARS) {
+                chapterTexts.clear()
+                cachedTextChars = 0
+            }
+            if (chapterTexts.putIfAbsent(index, text) == null) cachedTextChars += text.length
+        }
+        return text
     }
     private var searchJob: Job? = null
 
@@ -434,7 +461,7 @@ class EpubReaderViewModel @Inject constructor(
                     val text = chapterText(index)
                     TextFinder.findAll(text, query, limit = MAX_SEARCH_RESULTS - hits.size)
                         .forEachIndexed { occurrence, range ->
-                            hits += InBookHit(index, chapter.title, occurrence, TextFinder.snippet(text, range))
+                            hits += InBookHit(query, index, chapter.title, occurrence, TextFinder.snippet(text, range))
                         }
                     if (hits.size >= MAX_SEARCH_RESULTS) break
                 }
@@ -448,7 +475,7 @@ class EpubReaderViewModel @Inject constructor(
 
     fun goToHit(hit: InBookHit) {
         _uiState.update { it.copy(showSearch = false) }
-        goToChapter(hit.chapterIndex, PagePosition.Search(_uiState.value.search.query, hit.occurrence))
+        goToChapter(hit.chapterIndex, PagePosition.Search(hit.query, hit.occurrence))
     }
 
     fun onPositionApplied(requestId: Long) = _uiState.update {
@@ -459,6 +486,15 @@ class EpubReaderViewModel @Inject constructor(
      * Called by the page on screen as the reader scrolls or turns.
      * [fraction] is 0.0 (top) to 1.0 (bottom) of the chapter; [span] how much a screen shows.
      */
+    /**
+     * @param chapter the chapter whose page reported; a report from the page being left,
+     *   arriving after the switch, belongs to that chapter and is dropped.
+     */
+    fun updateScrollProgress(chapter: Int, fraction: Float, span: Float = _uiState.value.screenSpan) {
+        if (chapter != _uiState.value.currentChapterIndex) return
+        updateScrollProgress(fraction, span)
+    }
+
     fun updateScrollProgress(fraction: Float, span: Float = _uiState.value.screenSpan) {
         if (!isBookLoaded) return
         val f = fraction.coerceIn(0f, 1f)
@@ -509,11 +545,21 @@ class EpubReaderViewModel @Inject constructor(
         val fraction = currentScrollFraction
         val progress = if (weightsKnown) weights.progressAt(page, fraction) else storedProgress
         val label = _uiState.value.chapters.getOrNull(page)?.title
-        // appScope: this must still complete when the screen is being torn down.
+        // appScope: this must still complete when the screen is being torn down. Numbered,
+        // so that of two writes launched together the older can never land last.
+        val seq = ++saveSeq
         appScope.launch {
-            bookRepository.updateReadingProgress(bookId, page, total, fraction, progress, label)
+            saveOrder.withLock {
+                if (seq < writtenSeq) return@withLock
+                writtenSeq = seq
+                bookRepository.updateReadingProgress(bookId, page, total, fraction, progress, label)
+            }
         }
     }
+
+    private val saveOrder = Mutex()
+    private var saveSeq = 0L
+    private var writtenSeq = 0L
 
     /** Called when the page follows a link to another file in the book. */
     fun navigateToInternalLink(path: String, fragment: String?) {

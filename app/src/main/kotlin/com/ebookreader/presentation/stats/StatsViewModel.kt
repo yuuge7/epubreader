@@ -204,7 +204,19 @@ class StatsViewModel @Inject constructor(
             val message = try {
                 val json = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(source)
-                        ?.use { it.readBytes().toString(Charsets.UTF_8) }
+                        ?.use { input ->
+                            // A stats backup is a few MB at most; anything far bigger is the
+                            // wrong file, and reading it whole could run the app out of memory.
+                            val out = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                out.write(buffer, 0, n)
+                                if (out.size() > MAX_IMPORT_BYTES) error("That file is too large to be a stats backup.")
+                            }
+                            out.toString(Charsets.UTF_8.name())
+                        }
                         ?: error("Could not open the selected file.")
                 }
                 val result = statsBackupManager.import(
@@ -266,3 +278,6 @@ data class StatsBackupState(
     val isBusy: Boolean = false,
     val message: String? = null
 )
+
+/** A stats backup is a few MB at most; anything far bigger is the wrong file. */
+private const val MAX_IMPORT_BYTES = 64 * 1024 * 1024

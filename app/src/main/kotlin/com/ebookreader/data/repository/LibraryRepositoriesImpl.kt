@@ -1,6 +1,8 @@
 package com.ebookreader.data.repository
 
+import androidx.room.withTransaction
 import com.ebookreader.data.epub.ChapterLayoutMigrator
+import com.ebookreader.data.local.AppDatabase
 import com.ebookreader.data.epub.EpubParser
 import com.ebookreader.data.epub.visibleText
 import com.ebookreader.data.local.dao.BookDao
@@ -60,7 +62,13 @@ class CollectionRepositoryImpl @Inject constructor(
 
     override suspend fun renameCollection(id: Long, name: String) {
         val clean = name.trim()
-        if (clean.isNotEmpty()) dao.rename(id, clean)
+        require(clean.isNotEmpty()) { "A collection needs a name" }
+        // Names are unique: renaming onto another shelf's name would break the index.
+        dao.findByName(clean)?.let { other ->
+            require(other.id == id) { "There is already a collection called “$clean”" }
+            return
+        }
+        dao.rename(id, clean)
     }
 
     override suspend fun deleteCollection(id: Long) = dao.delete(id)
@@ -79,6 +87,7 @@ class CollectionRepositoryImpl @Inject constructor(
  */
 @Singleton
 class BookTextSearchImpl @Inject constructor(
+    private val database: AppDatabase,
     private val bookDao: BookDao,
     private val textDao: BookTextDao,
     private val epubParser: EpubParser,
@@ -112,16 +121,20 @@ class BookTextSearchImpl @Inject constructor(
                 rows to weights
             }.getOrNull()
         }
-        // bookId is not an indexed column of the FTS table, so this delete reads the whole
-        // index: only worth it for a book that is in there.
-        if (book.textIndexed) textDao.deleteForBook(bookId)
-        parsed?.let { (rows, weights) ->
-            if (rows.isNotEmpty()) textDao.insertAll(rows)
-            // Measured here too, so "time left" is known before the book is first opened.
-            bookDao.updateTextMetrics(bookId, weights.sum(), weights.toColumn())
+        // One transaction: killed half-way, the book is either indexed or not, never
+        // indexed twice nor marked indexed with its rows gone.
+        database.withTransaction {
+            // bookId is not an indexed column of the FTS table, so this delete reads the
+            // whole index: only worth it for a book that is in there.
+            if (bookDao.getBookById(bookId)?.textIndexed == true) textDao.deleteForBook(bookId)
+            parsed?.let { (rows, weights) ->
+                if (rows.isNotEmpty()) textDao.insertAll(rows)
+                // Measured here too, so "time left" is known before the book is first opened.
+                bookDao.updateTextMetrics(bookId, weights.sum(), weights.toColumn())
+            }
+            // A book that cannot be parsed is marked too, or it would be retried on every launch.
+            bookDao.setTextIndexed(bookId, true)
         }
-        // A book that cannot be parsed is marked too, or it would be retried on every launch.
-        bookDao.setTextIndexed(bookId, true)
     }
 
     override suspend fun indexPending() {

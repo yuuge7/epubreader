@@ -175,7 +175,10 @@ class ConvertersTest {
     // ── Kindle ───────────────────────────────────────────────────────────────
 
     /** A minimal MOBI: PalmDB header, record 0 with MOBI and EXTH, then text records. */
-    private fun mobi(texts: List<ByteArray>, compression: Int = 1, encryption: Int = 0, extraFlags: Int = 0): ByteArray {
+    private fun mobi(
+        texts: List<ByteArray>, compression: Int = 1, encryption: Int = 0, extraFlags: Int = 0,
+        textLength: Int = texts.sumOf { it.size },
+    ): ByteArray {
         fun u16(v: Int) = byteArrayOf((v shr 8).toByte(), v.toByte())
         fun u32(v: Int) = byteArrayOf((v shr 24).toByte(), (v shr 16).toByte(), (v shr 8).toByte(), v.toByte())
         val exthRecords = listOf(100 to "Mary Shelley", 503 to "The Last Man", 524 to "en")
@@ -192,7 +195,7 @@ class ConvertersTest {
             u32(0x40).copyInto(h, 0x80 - 16)          // EXTH present
             u16(extraFlags).copyInto(h, 0xF2 - 16)
         }
-        val r0 = u16(compression) + u16(0) + u32(texts.sumOf { it.size }) + u16(texts.size) + u16(4096) +
+        val r0 = u16(compression) + u16(0) + u32(textLength) + u16(texts.size) + u16(4096) +
             u16(encryption) + u16(0) + mobiHeader + exth
         val records = listOf(r0) + texts
         val headerSize = 78 + records.size * 8 + 2
@@ -238,6 +241,15 @@ class ConvertersTest {
         val compressed = byteArrayOf('a'.code.toByte(), 'b'.code.toByte(), 'c'.code.toByte(),
             0x80.toByte(), ((3 shl 3) or (6 - 3)).toByte(), 0xC1.toByte())
         assertEquals("abcabcabc A", String(MobiConverter.palmDocDecompress(compressed)))
+    }
+
+    @Test
+    fun `a header claiming gigabytes of text does not allocate them`() {
+        // The declared length used to size the output buffer up front: 2 GB, and the app died.
+        val book = MobiConverter.convert(
+            mobi(listOf("<p>Small book.</p>".toByteArray()), textLength = Int.MAX_VALUE), "x"
+        )
+        assertTrue(book.chapters.single().body.contains("Small book."))
     }
 
     @Test(expected = MobiConverter.UnsupportedMobi::class)

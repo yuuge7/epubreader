@@ -81,7 +81,14 @@ class ComicReaderViewModel @Inject constructor(
                 File(context.cacheDir, "comic").listFiles()?.filter { it.name != "$bookId" }?.forEach { it.deleteRecursively() }
                 pageDir.mkdirs()
                 val file = ZipFile(File(book.filePath))
-                file to ComicArchives.pages(file)
+                // Closed again if its pages cannot be listed: nothing else holds it then.
+                val entries = try {
+                    ComicArchives.pages(file)
+                } catch (e: Exception) {
+                    file.close()
+                    throw e
+                }
+                file to entries
             }
         }
         opened.onFailure {

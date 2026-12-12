@@ -100,7 +100,7 @@ fun PdfReaderScreen(
     // short placeholders, so the layout manager scrolls back to fill the screen and the
     // book opens a few pages early; repeating the jump as real heights arrive makes it
     // stick. Stops the moment the reader touches anything.
-    LaunchedEffect(uiState.book?.id) {
+    LaunchedEffect(uiState.book?.id, uiState.restoreRun) {
         if (uiState.book == null) return@LaunchedEffect
         val target = viewModel.startPage()
         val fraction = viewModel.startFraction()
@@ -156,7 +156,7 @@ fun PdfReaderScreen(
 
                 PdfViewerWidget(
                     file = File(book.filePath),
-                    startPage = viewModel.startPage(),
+                    startPage = viewModel::beginRestore,
                     background = if (settings.pdfNight) NightPaper else pageColors.paper,
                     night = settings.pdfNight,
                     crop = uiState.contentBounds.takeIf { settings.pdfCropMargins },
@@ -601,7 +601,8 @@ private const val MAX_CROP_ZOOM = 1.8f
 @Composable
 private fun PdfViewerWidget(
     file: File,
-    startPage: Int,
+    /** Asked once per view made: rotating makes a new one. */
+    startPage: () -> Int,
     background: Color,
     night: Boolean,
     crop: PdfContentBounds?,
@@ -642,8 +643,9 @@ private fun PdfViewerWidget(
                     // Resume where the reader left off. jumpToPage queues itself
                     // internally until the renderer is ready; the ViewModel decides when
                     // the jump has landed by watching the reported pages.
-                    if (startPage > 0) {
-                        view.jumpToPage(startPage)
+                    val start = startPage()
+                    if (start > 0) {
+                        view.jumpToPage(start)
                     }
 
                     // The pinch-zoom RecyclerView consumes touches, so a click listener

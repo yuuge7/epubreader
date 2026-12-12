@@ -60,6 +60,11 @@ class BookStatsViewModel @Inject constructor(
 ) : ViewModel() {
     private val bookId: Long = savedState.get<Long>("bookId") ?: -1L
 
+    /** The book is not in the library (deleted, or a stale link): not "still loading". */
+    val missing: StateFlow<Boolean> = bookRepository.getAllBooks(SortOption.DATE_ADDED)
+        .map { books -> books.none { it.id == bookId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val stats: StateFlow<BookStats?> = combine(
         bookRepository.getAllBooks(SortOption.DATE_ADDED),
         bookRepository.getAllReadingSessions(),
@@ -98,6 +103,7 @@ class BookStatsViewModel @Inject constructor(
 @Composable
 fun BookStatsScreen(onNavigateBack: () -> Unit, viewModel: BookStatsViewModel = hiltViewModel()) {
     val stats by viewModel.stats.collectAsStateWithLifecycle()
+    val missing by viewModel.missing.collectAsStateWithLifecycle()
     val locale = LocalConfiguration.current.locales[0]
     Scaffold(
         topBar = {
@@ -110,7 +116,7 @@ fun BookStatsScreen(onNavigateBack: () -> Unit, viewModel: BookStatsViewModel = 
         }
     ) { padding ->
         val s = stats ?: return@Scaffold Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
+            if (missing) com.ebookreader.presentation.library.NotInLibrary(onNavigateBack) else CircularProgressIndicator()
         }
         LazyColumn(
             Modifier.fillMaxSize().padding(padding),

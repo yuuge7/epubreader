@@ -3,6 +3,7 @@ package com.ebookreader.data.convert
 import android.util.Base64
 import com.ebookreader.data.convert.EpubWriter.xml
 import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserException
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayInputStream
 import java.util.zip.ZipInputStream
@@ -59,11 +60,11 @@ object Fb2Converter {
                 "title-info" -> {
                     // Read the whole title-info block here.
                     val depth = parser.depth
-                    while (!(parser.next() == XmlPullParser.END_TAG && parser.depth == depth)) {
+                    while (parser.nextWithin(depth)) {
                         if (parser.eventType != XmlPullParser.START_TAG) continue
                         when (parser.name) {
-                            "book-title" -> title = parser.nextText().trim()
-                            "lang" -> language = parser.nextText().trim().ifBlank { null }
+                            "book-title" -> title = parser.allText().trim()
+                            "lang" -> language = parser.allText().trim().ifBlank { null }
                             "author" -> authors += readAuthor(parser)
                             "sequence" -> if (series == null) {
                                 series = parser.getAttributeValue(null, "name")?.trim()?.ifBlank { null }
@@ -114,8 +115,8 @@ object Fb2Converter {
     private fun readAuthor(parser: XmlPullParser): String {
         val parts = mutableMapOf<String, String>()
         val depth = parser.depth
-        while (!(parser.next() == XmlPullParser.END_TAG && parser.depth == depth)) {
-            if (parser.eventType == XmlPullParser.START_TAG) parts[parser.name] = parser.nextText().trim()
+        while (parser.nextWithin(depth)) {
+            if (parser.eventType == XmlPullParser.START_TAG) parts[parser.name] = parser.allText().trim()
         }
         return listOfNotNull(parts["first-name"], parts["middle-name"], parts["last-name"])
             .filter { it.isNotBlank() }.joinToString(" ").ifBlank { parts["nickname"].orEmpty() }
@@ -131,7 +132,7 @@ object Fb2Converter {
         val chapters = mutableListOf<GeneratedChapter>()
         val loose = StringBuilder()
         val depth = parser.depth
-        while (!(parser.next() == XmlPullParser.END_TAG && parser.depth == depth)) {
+        while (parser.nextWithin(depth)) {
             if (parser.eventType != XmlPullParser.START_TAG) continue
             if (parser.name == "section") {
                 val out = StringBuilder()
@@ -157,7 +158,7 @@ object Fb2Converter {
         val id = parser.getAttributeValue(null, "id")
         if (id != null) out.append("<a id=\"${xml(id)}\"></a>")
         val depth = parser.depth
-        while (!(parser.next() == XmlPullParser.END_TAG && parser.depth == depth)) {
+        while (parser.nextWithin(depth)) {
             if (parser.eventType != XmlPullParser.START_TAG) continue
             when (parser.name) {
                 "title" -> {
@@ -265,8 +266,7 @@ object Fb2Converter {
 
     private inline fun children(parser: XmlPullParser, each: () -> Unit) {
         val depth = parser.depth
-        while (!(parser.next() == XmlPullParser.END_TAG && parser.depth == depth)) {
-            if (parser.eventType == XmlPullParser.END_DOCUMENT) return
+        while (parser.nextWithin(depth)) {
             if (parser.eventType == XmlPullParser.START_TAG) each()
         }
     }
@@ -274,8 +274,30 @@ object Fb2Converter {
     private fun skip(parser: XmlPullParser) {
         if (parser.eventType != XmlPullParser.START_TAG) return
         val depth = parser.depth
-        while (!(parser.next() == XmlPullParser.END_TAG && parser.depth == depth)) {
-            if (parser.eventType == XmlPullParser.END_DOCUMENT) return
+        while (parser.nextWithin(depth)) {
         }
+    }
+
+    /**
+     * Moves to the next event inside the element opened at [depth]; false once that element
+     * closes. A file that stops mid-element is an error rather than a loop that never ends.
+     */
+    private fun XmlPullParser.nextWithin(depth: Int): Boolean {
+        val event = next()
+        if (event == XmlPullParser.END_DOCUMENT) throw XmlPullParserException("The book stops in the middle of an element.")
+        return !(event == XmlPullParser.END_TAG && this.depth == depth)
+    }
+
+    /**
+     * All the text inside the current element, its children's included: unlike nextText(),
+     * a title with <emphasis> in it does not fail the whole book.
+     */
+    private fun XmlPullParser.allText(): String {
+        val depth = this.depth
+        val text = StringBuilder()
+        while (nextWithin(depth)) {
+            if (eventType == XmlPullParser.TEXT || eventType == XmlPullParser.CDSECT) text.append(this.text)
+        }
+        return text.toString()
     }
 }

@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,6 +69,10 @@ class BookDetailViewModel @Inject constructor(
 
     val book: StateFlow<Book?> = bookRepository.observeBook(bookId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** The book is not in the library (deleted, or a stale link): not "still loading". */
+    val missing: StateFlow<Boolean> = bookRepository.observeBook(bookId).map { it == null }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -151,6 +156,7 @@ fun BookDetailScreen(
     viewModel: BookDetailViewModel = hiltViewModel(),
 ) {
     val book by viewModel.book.collectAsStateWithLifecycle()
+    val missing by viewModel.missing.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     com.ebookreader.presentation.common.ShowMessage(message, snackbar, viewModel::consumeMessage)
@@ -190,7 +196,9 @@ fun BookDetailScreen(
         },
     ) { padding ->
         val b = book ?: run {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                if (missing) NotInLibrary(onNavigateBack) else CircularProgressIndicator()
+            }
             return@Scaffold
         }
         Column(
@@ -420,5 +428,18 @@ private fun ActionRow(icon: ImageVector, label: String, detail: String? = null, 
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+}
+
+/** For a book that has gone: said, with a way back, instead of a spinner that never stops. */
+@Composable
+internal fun NotInLibrary(onBack: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            "This book is no longer in your library",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(onClick = onBack) { Text("Back") }
     }
 }

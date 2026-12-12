@@ -66,8 +66,12 @@ class ChapterLayoutMigrator @Inject constructor(
         return withContext(Dispatchers.IO) { parser.legacyChapterMap(book.filePath) }
     }
 
-    private suspend fun migrate(book: BookEntity, map: IntArray) {
+    private suspend fun migrate(stale: BookEntity, map: IntArray) {
         database.withTransaction {
+            // Read again inside the transaction: the reader may have saved a place since the
+            // map was built, and writing the old one back would lose it.
+            val book = bookDao.getBookById(stale.id) ?: return@withTransaction
+            if (book.chapterLayout >= ChapterLayout.CURRENT) return@withTransaction
             val remap: (Int) -> Int = map::at
             bookDao.setChapterLayout(book.id, ChapterLayout.CURRENT, remap(book.currentPage))
             bookmarkDao.getForBookOnce(book.id).forEach { b ->

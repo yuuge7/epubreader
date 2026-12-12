@@ -117,7 +117,12 @@ object ShareCards {
             canvas.drawRect(WIDTH - edge, y, WIDTH.toFloat(), y + 1.5f, leaf)
             y += 6f
         }
-        draw(canvas)
+        try {
+            draw(canvas)
+        } catch (e: Throwable) {
+            bitmap.recycle()
+            throw e
+        }
         return bitmap
     }
 
@@ -128,13 +133,21 @@ object ShareCards {
     private suspend fun render(name: String, context: Context, draw: () -> Bitmap): File =
         withContext(Dispatchers.Default) {
             val bitmap = draw()
-            val dir = File(context.cacheDir, "shared").also { it.mkdirs() }
-            dir.listFiles()?.forEach { it.delete() }
-            val file = File(dir, "$name.png")
-            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            bitmap.recycle()
-            file
+            try {
+                val dir = File(context.cacheDir, "shared").also { it.mkdirs() }
+                // An app we shared to earlier may still be reading its card, so only
+                // cards old enough to be done with are cleared away.
+                val stale = System.currentTimeMillis() - STALE_AFTER_MS
+                dir.listFiles()?.filter { it.lastModified() < stale }?.forEach { it.delete() }
+                val file = File(dir, "$name-${System.currentTimeMillis()}.png")
+                file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                file
+            } finally {
+                bitmap.recycle()
+            }
         }
+
+    private const val STALE_AFTER_MS = 60 * 60 * 1000L
 
     private fun send(context: Context, file: File, text: String) {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)

@@ -155,6 +155,14 @@ fun pageProgress(page: Int, totalPages: Int): Float =
 fun formatSeriesIndex(index: Float): String =
     if (index % 1f == 0f) index.toInt().toString() else index.toString()
 
+/**
+ * A book's number in its series as typed: "3", "2.5" or "2,5". Null for anything else,
+ * including "NaN", "Infinity", a negative number or one no series reaches, which the
+ * float parser takes but which break ordering and labels.
+ */
+fun parseSeriesIndex(text: String): Float? =
+    text.trim().replace(',', '.').toFloatOrNull()?.takeIf { it.isFinite() && it >= 0f && it < 100_000f }
+
 /** "Discworld 3", or the series alone when the book has no number in it. */
 fun seriesLabel(series: String?, index: Float?): String? =
     series?.let { s -> index?.let { "$s ${formatSeriesIndex(it)}" } ?: s }

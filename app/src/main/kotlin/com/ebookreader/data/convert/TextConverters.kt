@@ -27,6 +27,24 @@ internal fun decodeText(bytes: ByteArray): String {
     }.replace("\r\n", "\n").replace('\r', '\n')
 }
 
+/**
+ * Refuses a file that is not text at all (an image or an archive renamed .txt): NUL bytes,
+ * or more than one control character in a hundred, in its first 64 kB. UTF-16 with a
+ * byte-order mark is text, NULs and all.
+ */
+internal fun requireText(bytes: ByteArray) {
+    fun starts(a: Int, b: Int) = bytes.size > 1 && (bytes[0].toInt() and 0xFF) == a && (bytes[1].toInt() and 0xFF) == b
+    if (starts(0xFF, 0xFE) || starts(0xFE, 0xFF)) return
+    val n = minOf(bytes.size, 65_536)
+    var control = 0
+    for (i in 0 until n) {
+        val b = bytes[i].toInt() and 0xFF
+        if (b == 0) throw IllegalArgumentException("This does not look like a text file")
+        if (b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0D && b != 0x0C) control++
+    }
+    if (n > 0 && control * 100 > n) throw IllegalArgumentException("This does not look like a text file")
+}
+
 /** Chapters past this many characters of text get split at a paragraph. */
 private const val MAX_CHAPTER_CHARS = 40_000
 
@@ -47,6 +65,7 @@ object TxtConverter {
     private val ParagraphBreak = Regex("""\n[ \t]*\n+""")
 
     fun convert(bytes: ByteArray, fallbackTitle: String): GeneratedBook {
+        requireText(bytes)
         val text = decodeText(bytes)
         val header = text.lineSequence().take(120)
             .mapNotNull { HeaderField.find(it.trim()) }
@@ -137,6 +156,7 @@ object MarkdownConverter {
     private val CodePlaceholder = Regex("""\uE000(\d+)\uE000""")
 
     fun convert(bytes: ByteArray, fallbackTitle: String): GeneratedBook {
+        requireText(bytes)
         var text = decodeText(bytes)
         var title: String? = null
         var author: String? = null
@@ -182,8 +202,15 @@ object MarkdownConverter {
         )
     }
 
+    /** Quotes nested deeper than this are shown as text: each level is a call of [render]. */
+    private const val MAX_QUOTE_DEPTH = 16
+
+    /** A scheme the reader can do something with; anything else (javascript:, data:, file:) is dropped. */
+    private val SafeLinkScheme = Regex("""^(https?|mailto):""", RegexOption.IGNORE_CASE)
+    private val AnyScheme = Regex("""^[a-zA-Z][a-zA-Z0-9+.\-]*:""")
+
     /** Block-level Markdown to XHTML. */
-    internal fun render(lines: List<String>): String {
+    internal fun render(lines: List<String>, depth: Int = 0): String {
         val out = StringBuilder()
         var i = 0
         val para = mutableListOf<String>()
@@ -209,11 +236,11 @@ object MarkdownConverter {
                     out.append("<h$level>").append(inline(trimmed.drop(level).trim().trimEnd('#').trim())).append("</h$level>\n")
                 }
                 Rule.matches(trimmed) -> { endPara(); out.append("<hr/>\n") }
-                trimmed.startsWith(">") -> {
+                trimmed.startsWith(">") && depth < MAX_QUOTE_DEPTH -> {
                     endPara()
                     val quote = mutableListOf<String>()
                     while (i < lines.size && lines[i].trim().startsWith(">")) quote += lines[i++].trim().removePrefix(">").removePrefix(" ")
-                    out.append("<blockquote>\n").append(render(quote)).append("</blockquote>\n")
+                    out.append("<blockquote>\n").append(render(quote, depth + 1)).append("</blockquote>\n")
                     continue
                 }
                 ListMarker.containsMatchIn(trimmed) -> {
@@ -251,7 +278,11 @@ object MarkdownConverter {
         var s = CodeSpan.replace(text) { codes += it.groupValues[1]; "\uE000${codes.size - 1}\uE000" }
         s = xml(s)
         s = Image.replace(s) { it.groupValues[1] }
-        s = Link.replace(s) { "<a href=\"${it.groupValues[2]}\">${it.groupValues[1]}</a>" }
+        s = Link.replace(s) {
+            val href = it.groupValues[2]
+            if (AnyScheme.containsMatchIn(href) && !SafeLinkScheme.containsMatchIn(href)) it.groupValues[1]
+            else "<a href=\"$href\">${it.groupValues[1]}</a>"
+        }
         s = Strong.replace(s) { "<strong>${it.groupValues[2]}</strong>" }
         s = Emphasis.replace(s) { "<em>${it.groupValues[2]}</em>" }
         s = CodePlaceholder.replace(s) { "<code>${xml(codes[it.groupValues[1].toInt()])}</code>" }

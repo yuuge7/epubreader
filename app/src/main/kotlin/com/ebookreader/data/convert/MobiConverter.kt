@@ -31,7 +31,9 @@ object MobiConverter {
             throw UnsupportedMobi("This Kindle book uses a compression this app does not read")
         }
 
-        val raw = ByteArrayOutputStream(header.textLength.coerceAtLeast(0))
+        // The header's text length only sizes the buffer; it comes from the file, so it is
+        // held to what the records could decompress to (PalmDoc packs at most 8:1).
+        val raw = ByteArrayOutputStream(header.textLength.coerceIn(0, bytes.size.toLong().times(8).coerceAtMost(64L shl 20).toInt()))
         for (i in 1..header.textRecordCount) {
             var record = db.record(i)
             record = record.copyOf(record.size - trailingSize(record, header.extraFlags))

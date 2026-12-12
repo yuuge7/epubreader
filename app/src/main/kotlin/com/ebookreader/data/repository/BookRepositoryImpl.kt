@@ -1,6 +1,8 @@
 package com.ebookreader.data.repository
 
 import android.content.Context
+import androidx.room.withTransaction
+import com.ebookreader.data.local.AppDatabase
 import com.ebookreader.data.epub.EpubParser
 import com.ebookreader.data.local.dao.BookDao
 import com.ebookreader.data.local.dao.BookTextDao
@@ -25,6 +27,7 @@ import javax.inject.Singleton
 
 @Singleton
 class BookRepositoryImpl @Inject constructor(
+    private val database: AppDatabase,
     private val bookDao: BookDao,
     private val bookmarkDao: BookmarkDao,
     private val readingSessionDao: ReadingSessionDao,
@@ -208,6 +211,12 @@ class BookRepositoryImpl @Inject constructor(
      */
     override suspend fun addReadingSeconds(bookId: Long, seconds: Long) {
         if (seconds <= 0) return
+        // One transaction: the book's total and its sittings move together, and two
+        // flushes at once cannot both extend the sitting from the same old length.
+        database.withTransaction { recordReadingSeconds(bookId, seconds) }
+    }
+
+    private suspend fun recordReadingSeconds(bookId: Long, seconds: Long) {
         val now = System.currentTimeMillis()
         val open = readingSessionDao.getLatestSessionForBook(bookId)
 

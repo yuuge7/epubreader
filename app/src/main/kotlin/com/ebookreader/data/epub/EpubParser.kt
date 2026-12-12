@@ -62,6 +62,9 @@ class EpubParser(private val cacheDir: File) {
                 if (extractedDir.listFiles().isNullOrEmpty()) runCatching { reextract() }
                 if (!file.isFile) return null
             }
+            // A chapter this size is not prose anyone wrote; reading it would take the app's
+            // memory (an EPUB built to inflate does exactly this).
+            if (file.length() > MAX_CHAPTER_BYTES) return OVERSIZED_CHAPTER
             return file.readTextWithoutBom()
         }
 
@@ -102,6 +105,9 @@ class EpubParser(private val cacheDir: File) {
 
         private companion object {
             const val RECENT_CHAPTERS = 6
+            const val MAX_CHAPTER_BYTES = 16L shl 20
+            const val OVERSIZED_CHAPTER =
+                "<html><head></head><body><p>This chapter is too large to show.</p></body></html>"
         }
     }
 
@@ -126,14 +132,20 @@ class EpubParser(private val cacheDir: File) {
      * out, marked complete. A folder left half-written (the app killed mid-way) used to be
      * taken for the book from then on, its missing chapters shown as unavailable.
      */
-    private fun extract(epubFile: File, extractDir: File) {
-        if (File(extractDir, EXTRACTED_MARKER).isFile) return
+    private fun extract(epubFile: File, extractDir: File) = synchronized(lockFor(extractDir)) {
+        // One unpack per book at a time: a second one (indexing and the reader opening the
+        // book together) would delete the folder the first has just moved into place.
+        if (File(extractDir, EXTRACTED_MARKER).isFile) return@synchronized
         // Unpacked by an older version (no marker), or never finished: start again.
         if (extractDir.exists()) extractDir.deleteRecursively()
         val staging = File(extractDir.parentFile, "${extractDir.name}.part${System.nanoTime()}")
         try {
             staging.mkdirs()
             val root = staging.canonicalFile
+            // What the entries may unpack to: a few kB of zip can inflate to gigabytes.
+            // Usable space, not allocatable: a book must not get room by evicting caches.
+            //noinspection UsableSpace
+            var budget = minOf(MAX_UNPACKED_BYTES, (staging.usableSpace - FREE_SPACE_KEPT).coerceAtLeast(0L))
             ZipFile(epubFile).use { zip ->
                 zip.entries().asSequence().forEach { entry ->
                     val out = File(staging, entry.name)
@@ -143,7 +155,9 @@ class EpubParser(private val cacheDir: File) {
                     if (entry.isDirectory) out.mkdirs()
                     else {
                         out.parentFile?.mkdirs()
-                        zip.getInputStream(entry).use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+                        val limit = minOf(MAX_ENTRY_BYTES, budget)
+                        val written = zip.getInputStream(entry).use { i -> out.outputStream().use { o -> copyCapped(i, o, limit) } }
+                        budget -= written
                     }
                 }
             }
@@ -526,6 +540,10 @@ class EpubParser(private val cacheDir: File) {
             // reader can show, however it is named. It used to import and open blank.
             if (pkg.rawOpf.isBlank()) return null
             if (opf.spine.none { id -> opf.manifest[id]?.path?.let(files::exists) == true }) return null
+            // A book that says it unpacks past what the reader will unpack cannot be opened;
+            // refused here, at import, rather than failing on every open. (The sizes come
+            // from the file; extract() enforces the same limits on what is really written.)
+            if (files.declaredSize() > MAX_UNPACKED_BYTES || files.largestEntry() > MAX_ENTRY_BYTES) return null
             EpubMetadata(
                 title = opf.title,
                 author = opf.author,
@@ -536,6 +554,8 @@ class EpubParser(private val cacheDir: File) {
             )
         }
     } catch (_: Exception) {
+        null
+    } catch (_: OutOfMemoryError) {
         null
     }
 
@@ -625,14 +645,18 @@ class EpubParser(private val cacheDir: File) {
             .mapNotNull { entry -> normalizePath("", entry.name)?.let { it to entry } }
             .toMap()
 
-        override fun bytes(path: String) = entries[path]?.let { e -> zip.getInputStream(e).use { it.readBytes() } }
+        override fun bytes(path: String) = entries[path]?.let { e ->
+            zip.getInputStream(e).use { i -> ByteArrayOutputStream().also { o -> copyCapped(i, o, MAX_READ_BYTES) }.toByteArray() }
+        }
         override fun exists(path: String) = path in entries
         override fun absolutePath(path: String): String? = null
+        fun declaredSize(): Long = entries.values.sumOf { it.size.coerceAtLeast(0L) }
+        fun largestEntry(): Long = entries.values.maxOfOrNull { it.size } ?: 0L
     }
 
     private class DirFiles(private val root: File) : BookFiles {
         private fun file(path: String): File? = File(root, path).takeIf { it.isFile && it.isInside(root) }
-        override fun bytes(path: String) = file(path)?.readBytes()
+        override fun bytes(path: String) = file(path)?.takeIf { it.length() <= MAX_READ_BYTES }?.readBytes()
         override fun exists(path: String) = file(path) != null
         override fun absolutePath(path: String) = file(path)?.absolutePath
     }
@@ -653,6 +677,31 @@ class EpubParser(private val cacheDir: File) {
     }
 
     private companion object {
+        /** No one file of a book is bigger than this; a larger one is a zip bomb. */
+        const val MAX_ENTRY_BYTES = 64L shl 20
+        /** All of a book, unpacked. */
+        const val MAX_UNPACKED_BYTES = 512L shl 20
+        /** Room left on the device after unpacking, so a big book does not fill it. */
+        const val FREE_SPACE_KEPT = 64L shl 20
+        /** A package file, NCX or cover read into memory. */
+        const val MAX_READ_BYTES = 32L shl 20
+
+        private val extractLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+        fun lockFor(dir: File): Any = extractLocks.getOrPut(dir.absolutePath) { Any() }
+
+        /** Copies at most [limit] bytes; past that the book is refused. */
+        fun copyCapped(input: java.io.InputStream, output: java.io.OutputStream, limit: Long): Long {
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) return total
+                total += n
+                if (total > limit) throw java.io.IOException("This book is too large to unpack")
+                output.write(buffer, 0, n)
+            }
+        }
+
         const val NCX_MEDIA_TYPE = "application/x-dtbncx+xml"
         /** Written last into an unpacked book: the folder is complete. */
         const val EXTRACTED_MARKER = ".ebookreader-complete"
@@ -774,6 +823,29 @@ internal fun expandSelfClosingTags(html: String): String =
         else "<$name${m.groupValues[2]}></$name>"
     }
 
+/**
+ * Where markup cannot be a tag: comments, CDATA sections, and the insides of script,
+ * style and similar raw-text elements. A "<head>" written in one of them is not the head.
+ * A self-closed `<script/>` or `<style/>`, common in XHTML, has no inside to skip.
+ */
+private val NotMarkup = Regex(
+    """<!--.*?(-->|$)|<!\[CDATA\[.*?(\]\]>|$)|<(script|style|textarea|title|xmp|noscript)\b(?:\s[^>]*)?(?<!/)>.*?(</\3\s*>|$)""",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+)
+
+/**
+ * The document's opening head tag: the first one outside [NotMarkup]. Matching the first
+ * "<head" in the raw text let a book hide it in a comment before the real one, so the
+ * reader's script policy landed inside that comment and the book's own scripts ran.
+ */
+private fun findHeadTag(html: String): MatchResult? = firstMarkup(HeadTag, html, 0)
+
+/** The first match of [tag] from [from] on that is real markup, outside [NotMarkup]. */
+private fun firstMarkup(tag: Regex, html: String, from: Int): MatchResult? {
+    val skipped = NotMarkup.findAll(html).map { it.range }.toList()
+    return tag.findAll(html, from).firstOrNull { m -> skipped.none { m.range.first in it } }
+}
+
 /** An opening head tag, with or without attributes; never <header>. */
 private val HeadTag = Regex("""<head(\s[^>]*)?>""", RegexOption.IGNORE_CASE)
 private val HeadEndTag = Regex("""</head\s*>""", RegexOption.IGNORE_CASE)
@@ -784,7 +856,7 @@ private val HeadEndTag = Regex("""</head\s*>""", RegexOption.IGNORE_CASE)
  * second html document, losing the injected viewport and styles.
  */
 internal fun insertIntoHead(html: String, markup: String): String {
-    val head = HeadTag.find(html) ?: return "<html><head>$markup</head><body>$html</body></html>"
+    val head = findHeadTag(html) ?: return "<html><head>$markup</head><body>$html</body></html>"
     val afterTag = head.range.last + 1
     return html.substring(0, afterTag) + "\n" + markup + html.substring(afterTag)
 }
@@ -795,7 +867,7 @@ internal fun insertIntoHead(html: String, markup: String): String {
  * is never closed.
  */
 internal fun insertAtEndOfHead(html: String, markup: String): String {
-    val head = HeadTag.find(html) ?: return insertIntoHead(html, markup)
-    val end = HeadEndTag.find(html, head.range.last + 1) ?: return insertIntoHead(html, markup)
+    val head = findHeadTag(html) ?: return insertIntoHead(html, markup)
+    val end = firstMarkup(HeadEndTag, html, head.range.last + 1) ?: return insertIntoHead(html, markup)
     return html.substring(0, end.range.first) + markup + "\n" + html.substring(end.range.first)
 }

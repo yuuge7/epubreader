@@ -11,7 +11,12 @@ import com.ebookreader.domain.repository.BookRepository
 import com.ebookreader.presentation.reader.ReadingTimeRecorder
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -31,6 +36,8 @@ data class PdfReaderUiState(
     val showThumbnails: Boolean = false,
     /** The share of each page's width its text takes, for cropping margins; null until measured. */
     val contentBounds: PdfContentBounds? = null,
+    /** Counts the viewers made for this book; a new one (after rotating) is put back in place again. */
+    val restoreRun: Int = 0,
 )
 
 @HiltViewModel
@@ -89,8 +96,12 @@ class PdfReaderViewModel @Inject constructor(
             // 1 is "read to the end" (marking a book finished writes it), which for a page
             // would put the screen's top past its bottom edge.
             fractionToRestore = book.scrollFraction.takeIf { it in 0f..0.99f } ?: 0f
-            thumbnails?.close()
-            thumbnails = PdfThumbnails.open(java.io.File(book.filePath))
+            // Parsing the file's page table reads it: not on the main thread.
+            val previous = thumbnails
+            thumbnails = withContext(Dispatchers.IO) {
+                previous?.close()
+                PdfThumbnails.open(java.io.File(book.filePath))
+            }
             currentTotalPages = book.totalPages
             positionRestored = book.currentPage <= 0
             if (!positionRestored) {
@@ -116,6 +127,34 @@ class PdfReaderViewModel @Inject constructor(
 
     /** Page the viewer should open on. */
     fun startPage(): Int = pageToRestore
+
+    private var viewerMade = false
+
+    /**
+     * A viewer is being made for the book; returns the page it should open on. The first
+     * opens at the saved place. A later one (the screen rotated, which rebuilds the view)
+     * opens where the reader had got to, and its climb from page 0 is not saved: it used
+     * to be, and rotating sent the book back to the page it was opened at.
+     */
+    fun beginRestore(): Int {
+        if (viewerMade && bookId > 0L) {
+            val (page, fraction) = savedPlace(currentPage)
+            pageToRestore = page
+            fractionToRestore = fraction.takeIf { it in 0f..0.99f } ?: 0f
+            positionRestored = page <= 0
+            userInteracted = false
+            scrollPage = -1
+            if (!positionRestored) {
+                viewModelScope.launch {
+                    delay(RESTORE_TIMEOUT_MS)
+                    positionRestored = true
+                }
+            }
+            _uiState.update { it.copy(restoreRun = it.restoreRun + 1) }
+        }
+        viewerMade = true
+        return pageToRestore
+    }
 
     /** How far down [startPage] to put the top of the screen. */
     fun startFraction(): Float = fractionToRestore
@@ -154,11 +193,9 @@ class PdfReaderViewModel @Inject constructor(
         if (!userInteracted && page != pageToRestore) return
         currentPage = page
         val (savePage, fraction) = savedPlace(page)
+        val write = writeProgress(savePage, page, totalPages, fraction)
         viewModelScope.launch {
-            bookRepository.updateReadingProgress(
-                bookId, savePage, totalPages, scrollFraction = fraction, progress = pageProgress(page, totalPages),
-                positionLabel = pageLabel(page, totalPages),
-            )
+            write.join()
             checkPageBookmarked(page)
         }
         if (totalPages > 0 && page >= totalPages - 1 && !_uiState.value.isFinished) {
@@ -278,18 +315,36 @@ class PdfReaderViewModel @Inject constructor(
         val page = currentPage
         val total = currentTotalPages
         val (savePage, fraction) = savedPlace(page)
-        appScope.launch {
-            bookRepository.updateReadingProgress(
-                bookId, savePage, total, scrollFraction = fraction,
-                progress = pageProgress(page, total), positionLabel = pageLabel(page, total)
-            )
+        writeProgress(savePage, page, total, fraction)
+    }
+
+    private val saveOrder = Mutex()
+    private var saveSeq = 0L
+    private var writtenSeq = 0L
+
+    /**
+     * Saves the place on appScope (it must land when the screen closes too), numbered so
+     * that of two writes launched together the older can never land last.
+     */
+    private fun writeProgress(savePage: Int, page: Int, total: Int, fraction: Float): Job {
+        val seq = ++saveSeq
+        return appScope.launch {
+            saveOrder.withLock {
+                if (seq < writtenSeq) return@withLock
+                writtenSeq = seq
+                bookRepository.updateReadingProgress(
+                    bookId, savePage, total, scrollFraction = fraction,
+                    progress = pageProgress(page, total), positionLabel = pageLabel(page, total)
+                )
+            }
         }
     }
 
     override fun onCleared() {
         // viewModelScope is already cancelled here, so these run on appScope.
         onScreenPaused()
-        thumbnails?.close()
+        // close() waits for a page being drawn to finish; the main thread must not.
+        thumbnails?.let { thumbs -> appScope.launch(Dispatchers.IO) { thumbs.close() } }
         thumbnails = null
     }
 }

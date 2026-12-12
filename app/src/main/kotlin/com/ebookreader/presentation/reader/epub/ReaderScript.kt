@@ -240,7 +240,10 @@ internal val ReaderScript = """
       ticks++;
       if (stable < 3 && ticks < 40) { setTimeout(apply, 100); } else { finish(); }
     }
-    // Any deliberate touch wins over the restore.
+    // Any deliberate touch wins over the restore. One listener at a time: a restore that
+    // ends untouched would otherwise leave its listener behind, one per jump.
+    if (R.restoreTouch) document.removeEventListener('touchstart', R.restoreTouch, { passive: true });
+    R.restoreTouch = finish;
     document.addEventListener('touchstart', finish, { passive: true, once: true });
     apply();
   };
