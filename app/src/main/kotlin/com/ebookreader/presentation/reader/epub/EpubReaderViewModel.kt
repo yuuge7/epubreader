@@ -22,6 +22,7 @@ import com.ebookreader.domain.repository.BookRepository
 import com.ebookreader.domain.repository.HighlightRepository
 import com.ebookreader.presentation.reader.ReadingTimeRecorder
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -131,7 +132,7 @@ class EpubReaderViewModel @Inject constructor(
     private val epubParser: EpubParser,
     private val layouts: ChapterLayoutMigrator,
     private val readAloudController: ReadAloudController,
-    @ApplicationScope private val appScope: CoroutineScope
+    @param:ApplicationScope private val appScope: CoroutineScope
 ) : ViewModel() {
 
     private companion object {
@@ -161,6 +162,7 @@ class EpubReaderViewModel @Inject constructor(
 
     private var currentScrollFraction: Float = 0f
     private var lastPositionSaveMs: Long = 0L
+    private var trailingSave: Job? = null
     private var isBookLoaded: Boolean = false
     private var nextRequestId = 0L
     /** With a screen reader on, the controls stay: there is no tap to bring them back. */
@@ -198,8 +200,14 @@ class EpubReaderViewModel @Inject constructor(
             }
             try {
                 val result = withContext(Dispatchers.IO) { epubParser.parseAndExtract(book.filePath) }
-                parsed = result
                 val chapters = result.book.chapters
+                // A book with nothing in its spine (or none of its files) used to open on
+                // a blank page; say so instead.
+                if (chapters.isEmpty() || result.chapterPaths.all { it == null }) {
+                    _uiState.update { it.copy(error = "This book has no pages that can be shown.", isLoading = false) }
+                    return@launch
+                }
+                parsed = result
                 val known = book.chapterWeights.takeIf { it.size == chapters.size }
                 weights = ChapterWeights(known ?: List(chapters.size) { 1 })
                 weightsKnown = known != null
@@ -226,6 +234,7 @@ class EpubReaderViewModel @Inject constructor(
                     )
                 }
                 isBookLoaded = true
+                readingTime.bookOpened()
                 if (startChapter in chapters.indices) {
                     goToChapter(
                         startChapter,
@@ -251,8 +260,10 @@ class EpubReaderViewModel @Inject constructor(
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(error = "Failed to open EPUB: ${e.message}", isLoading = false) }
+                _uiState.update { it.copy(error = openErrorMessage(e), isLoading = false) }
             }
         }
     }
@@ -477,7 +488,20 @@ class EpubReaderViewModel @Inject constructor(
     private fun savePosition(force: Boolean = false) {
         if (!isBookLoaded || bookId <= 0L) return
         val now = System.currentTimeMillis()
-        if (!force && now - lastPositionSaveMs < POSITION_SAVE_INTERVAL_MS) return
+        val wait = POSITION_SAVE_INTERVAL_MS - (now - lastPositionSaveMs)
+        if (!force && wait > 0) {
+            // The last move inside the window is saved when it closes, so stopping on a
+            // page keeps that page even if the app is then killed before it is paused.
+            if (trailingSave?.isActive != true) {
+                trailingSave = viewModelScope.launch {
+                    delay(wait)
+                    savePosition(force = true)
+                }
+            }
+            return
+        }
+        trailingSave?.cancel()
+        trailingSave = null
         lastPositionSaveMs = now
 
         val page = _uiState.value.currentChapterIndex
@@ -592,9 +616,13 @@ class EpubReaderViewModel @Inject constructor(
         if (here != s.bookmarkHere) _uiState.update { it.copy(bookmarkHere = here) }
     }
 
-    /** Starts a bookmark at [place], the top of the screen as the page reported it. */
+    /**
+     * Starts a bookmark at [place], the top of the screen as the page reported it. A
+     * bookmark needs a chapter to point at; a book that never opened has none.
+     */
     fun startBookmark(place: PagePlace?) = _uiState.update {
-        it.copy(bookmarkDraft = BookmarkDraft(it.currentChapterIndex, place))
+        if (!isBookLoaded || it.currentChapterIndex !in 0 until it.totalChapters) it
+        else it.copy(bookmarkDraft = BookmarkDraft(it.currentChapterIndex, place))
     }
 
     fun setBookmarkNote(note: String) = _uiState.update { s ->
@@ -706,10 +734,18 @@ class EpubReaderViewModel @Inject constructor(
     fun clearReadAloudError() = readAloudController.clearError()
 
     override fun onCleared() {
-        super.onCleared()
         // viewModelScope is already cancelled here, so these run on appScope.
         onScreenPaused()
         // Closing the book ends reading it aloud.
         if (readAloudController.state.value.bookId == bookId) readAloudController.stop()
     }
+}
+
+/** Why a book would not open, in words for the reader rather than the exception's. */
+internal fun openErrorMessage(e: Throwable): String = when (e) {
+    is java.io.FileNotFoundException -> "The book's file is missing. Remove it and import it again."
+    is java.util.zip.ZipException, is java.io.EOFException ->
+        "This book's file is damaged or is not an EPUB, so it can't be opened."
+    is java.io.IOException -> "The book could not be read. Try again, or import it again."
+    else -> "This book could not be opened."
 }

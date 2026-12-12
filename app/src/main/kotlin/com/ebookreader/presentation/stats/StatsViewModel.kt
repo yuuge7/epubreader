@@ -73,7 +73,7 @@ class StatsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val reminders: ReadingReminders,
     private val statsBackupManager: StatsBackupManager,
-    @ApplicationContext private val context: Context
+    @param:ApplicationContext private val context: Context
 ) : ViewModel() {
 
     /**

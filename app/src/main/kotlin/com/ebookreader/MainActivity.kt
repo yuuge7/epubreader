@@ -103,7 +103,11 @@ class MainActivity : ComponentActivity() {
     /** The home-screen widget opens the book it shows. */
     private fun handleWidgetIntent(intent: Intent?) {
         val bookId = intent?.getLongExtra(ContinueReadingWidget.EXTRA_BOOK_ID, -1L) ?: return
-        if (bookId > 0) viewModel.openBook(bookId)
+        if (bookId <= 0) return
+        if (intent?.action == com.ebookreader.presentation.widget.ACTION_OPEN_BOOK) {
+            com.ebookreader.presentation.widget.reportBookShortcutUsed(this, bookId)
+        }
+        viewModel.openBook(bookId)
     }
 
     /**
@@ -113,6 +117,10 @@ class MainActivity : ComponentActivity() {
     private fun handleViewIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri = intent.data ?: return
+        // Only a content URI is a file handed over by another app. A file:// URI would be
+        // read with this app's own permissions, so another app could name one of its
+        // private files; the manifest no longer offers the scheme, this makes sure.
+        if (uri.scheme != android.content.ContentResolver.SCHEME_CONTENT) return
         try {
             // Keep read access alive past this activity instance where possible.
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)

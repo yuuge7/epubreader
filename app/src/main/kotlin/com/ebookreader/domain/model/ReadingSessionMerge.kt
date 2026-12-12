@@ -46,7 +46,7 @@ fun planSittingMerge(rows: List<SittingSpan>): SittingMergePlan {
                     now = row.startedAt
                 )
 
-            if (continues && current != null) {
+            if (continues) {
                 open = current.copy(
                     endedAt = maxOf(current.endedAt, row.endedAt),
                     durationSeconds = current.durationSeconds + row.durationSeconds

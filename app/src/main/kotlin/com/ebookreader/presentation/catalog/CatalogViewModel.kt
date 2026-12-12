@@ -65,11 +65,11 @@ data class CatalogUiState(
  */
 @HiltViewModel
 class CatalogViewModel @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
     private val client: OpdsClient,
     private val importer: BookImporter,
     private val settingsRepository: SettingsRepository,
-    @ApplicationScope private val appScope: CoroutineScope,
+    @param:ApplicationScope private val appScope: CoroutineScope,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CatalogUiState())

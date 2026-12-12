@@ -38,7 +38,7 @@ import javax.inject.Singleton
  */
 @Singleton
 class ReadingReminders @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
     private val sessionDao: ReadingSessionDao,
 ) {
     fun schedule(goals: ReadingGoals) {

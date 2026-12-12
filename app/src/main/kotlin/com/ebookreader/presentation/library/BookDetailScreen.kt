@@ -61,7 +61,7 @@ class BookDetailViewModel @Inject constructor(
     private val bookRepository: BookRepository,
     private val coverMaker: CoverMaker,
     private val epubParser: EpubParser,
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
     savedState: SavedStateHandle,
 ) : ViewModel() {
     private val bookId: Long = savedState.get<Long>("bookId") ?: -1L
@@ -153,9 +153,7 @@ fun BookDetailScreen(
     val book by viewModel.book.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
-    LaunchedEffect(message) {
-        message?.let { viewModel.consumeMessage(); snackbar.showSnackbar(it) }
-    }
+    com.ebookreader.presentation.common.ShowMessage(message, snackbar, viewModel::consumeMessage)
     var editing by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var coverMenu by remember { mutableStateOf(false) }

@@ -47,9 +47,9 @@ data class ComicReaderUiState(
  */
 @HiltViewModel
 class ComicReaderViewModel @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
     private val bookRepository: BookRepository,
-    @ApplicationScope private val appScope: CoroutineScope,
+    @param:ApplicationScope private val appScope: CoroutineScope,
     savedState: SavedStateHandle,
 ) : ViewModel() {
 
@@ -105,6 +105,7 @@ class ComicReaderViewModel @Inject constructor(
                 isFinished = book.readingStatus == ReadingStatus.FINISHED,
             )
         }
+        readingTime.bookOpened()
     }
 
     /** Page [index] as a file the image loader can read, taken out of the archive once. */
@@ -149,7 +150,6 @@ class ComicReaderViewModel @Inject constructor(
     fun currentSessionSeconds(): Long = readingTime.elapsedSeconds()
 
     override fun onCleared() {
-        super.onCleared()
         readingTime.pause()
         runCatching { zip?.close() }
     }

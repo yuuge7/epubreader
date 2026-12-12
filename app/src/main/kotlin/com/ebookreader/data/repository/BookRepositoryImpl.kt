@@ -30,7 +30,7 @@ class BookRepositoryImpl @Inject constructor(
     private val readingSessionDao: ReadingSessionDao,
     private val bookTextDao: BookTextDao,
     private val epubParser: EpubParser,
-    @ApplicationContext private val context: Context
+    @param:ApplicationContext private val context: Context
 ) : BookRepository {
 
     /** Sorted here rather than in SQL: the keys include derived ones, like progress. */

@@ -71,16 +71,42 @@ object ComicArchives {
             if (archive.isEncrypted) throw IllegalArgumentException("This comic is password-protected")
             ZipOutputStream(output.outputStream().buffered()).use { zip ->
                 var pages = 0
+                val taken = HashSet<String>()
                 for (header in archive.fileHeaders) {
                     if (header.isDirectory) continue
-                    val name = header.fileName.replace('\\', '/')
+                    val name = uniqueEntryName(safeEntryName(header.fileName), taken)
                     if (!isPage(name) && !name.endsWith("ComicInfo.xml", true)) continue
+                    taken += name.lowercase()
                     val bytes = java.io.ByteArrayOutputStream().also { archive.extractFile(header, it) }.toByteArray()
                     zip.putStored(name, bytes)
                     if (isPage(name)) pages++
                 }
                 if (pages == 0) throw IllegalArgumentException("There are no pages in this comic")
             }
+        }
+    }
+
+    /**
+     * A RAR entry's name as a zip entry: forward slashes, and no "..", empty or "."
+     * segments. Android refuses to open a zip with an entry that climbs out of it, so one
+     * such name would make the converted comic unreadable.
+     */
+    internal fun safeEntryName(raw: String): String =
+        raw.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." && it != ".." }
+            .joinToString("/").ifEmpty { "page" }
+
+    /**
+     * [name], or "name (2).ext" and so on when an entry of that name (in any letter case)
+     * is in [taken] already: a zip cannot hold two, and a RAR can.
+     */
+    internal fun uniqueEntryName(name: String, taken: Set<String>): String {
+        if (name.lowercase() !in taken) return name
+        val dot = name.lastIndexOf('.').takeIf { it > name.lastIndexOf('/') } ?: name.length
+        var n = 2
+        while (true) {
+            val candidate = name.substring(0, dot) + " ($n)" + name.substring(dot)
+            if (candidate.lowercase() !in taken) return candidate
+            n++
         }
     }
 

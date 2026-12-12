@@ -59,12 +59,7 @@ fun StatsScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? -> pendingImportUri = uri }
 
-    LaunchedEffect(backupState.message) {
-        backupState.message?.let {
-            snackbarHostState.showSnackbar(it)
-            viewModel.consumeBackupMessage()
-        }
-    }
+    com.ebookreader.presentation.common.ShowMessage(backupState.message, snackbarHostState, viewModel::consumeBackupMessage)
 
     pendingImportUri?.let { uri ->
         ImportOptionsDialog(

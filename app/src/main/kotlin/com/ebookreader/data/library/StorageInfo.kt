@@ -30,7 +30,7 @@ data class StorageUse(
  */
 @Singleton
 class StorageInfo @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
 ) {
     suspend fun measure(): StorageUse = withContext(Dispatchers.IO) {
         val cache = context.cacheDir

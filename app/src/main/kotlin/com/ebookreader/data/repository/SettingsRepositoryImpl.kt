@@ -20,7 +20,9 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override fun getSettings(): Flow<AppSettings> = dataStore.data
         .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
-        .map(::settingsFrom)
+        // settingsFrom never throws on a bad value, but should it ever, the app falls back
+        // to defaults rather than crashing on every launch before anything can be changed.
+        .map { prefs -> runCatching { settingsFrom(prefs) }.getOrElse { AppSettings() } }
         // Every write rewrites all keys; an edit that changes nothing must not re-emit
         // and recompose the open reader.
         .distinctUntilChanged()
@@ -42,7 +44,7 @@ class SettingsRepositoryImpl @Inject constructor(
     }
 
     override suspend fun isOnboardingCompleted(): Boolean =
-        dataStore.data.first()[SettingsKeys.ONBOARDING_COMPLETED] ?: false
+        dataStore.data.first().safe(SettingsKeys.ONBOARDING_COMPLETED) ?: false
 }
 
 internal object SettingsKeys {
@@ -88,61 +90,73 @@ internal object SettingsKeys {
 private const val LEGACY_SEPIA_APP_THEME = "SEPIA"
 
 internal fun settingsFrom(prefs: Preferences): AppSettings {
-    val storedTheme = prefs[SettingsKeys.THEME]
+    val storedTheme = prefs.safe(SettingsKeys.THEME)
     val legacySepia = storedTheme == LEGACY_SEPIA_APP_THEME
     val type = ReaderTypography()
     val light = ReaderLight()
-    val sort = enumOr(prefs[SettingsKeys.SORT_OPTION], SortOption.DATE_ADDED)
+    val sort = enumOr(prefs.safe(SettingsKeys.SORT_OPTION), SortOption.DATE_ADDED)
     return AppSettings(
         theme = if (legacySepia) AppTheme.LIGHT else enumOr(storedTheme, AppTheme.SYSTEM),
         readingTheme = enumOr(
-            prefs[SettingsKeys.READING_THEME],
+            prefs.safe(SettingsKeys.READING_THEME),
             if (legacySepia) ReadingTheme.SEPIA else ReadingTheme.AUTO
         ),
         typography = ReaderTypography(
-            font = enumOr(prefs[SettingsKeys.READER_FONT], type.font),
-            fontSize = prefs[SettingsKeys.FONT_SIZE] ?: type.fontSize,
-            lineHeight = prefs[SettingsKeys.LINE_HEIGHT] ?: type.lineHeight,
-            margin = prefs[SettingsKeys.PAGE_MARGIN] ?: type.margin,
-            justify = prefs[SettingsKeys.TEXT_JUSTIFY] ?: type.justify,
-            hyphenate = prefs[SettingsKeys.HYPHENATE] ?: type.hyphenate,
-            paged = prefs[SettingsKeys.PAGED] ?: type.paged,
-            twoColumns = prefs[SettingsKeys.TWO_COLUMNS] ?: type.twoColumns,
+            font = enumOr(prefs.safe(SettingsKeys.READER_FONT), type.font),
+            fontSize = prefs.safe(SettingsKeys.FONT_SIZE) ?: type.fontSize,
+            lineHeight = prefs.safe(SettingsKeys.LINE_HEIGHT) ?: type.lineHeight,
+            margin = prefs.safe(SettingsKeys.PAGE_MARGIN) ?: type.margin,
+            justify = prefs.safe(SettingsKeys.TEXT_JUSTIFY) ?: type.justify,
+            hyphenate = prefs.safe(SettingsKeys.HYPHENATE) ?: type.hyphenate,
+            paged = prefs.safe(SettingsKeys.PAGED) ?: type.paged,
+            twoColumns = prefs.safe(SettingsKeys.TWO_COLUMNS) ?: type.twoColumns,
         ).sanitized(),
         readerLight = ReaderLight(
-            brightness = prefs[SettingsKeys.READER_BRIGHTNESS] ?: light.brightness,
-            warmth = prefs[SettingsKeys.READER_WARMTH] ?: light.warmth,
+            brightness = prefs.safe(SettingsKeys.READER_BRIGHTNESS) ?: light.brightness,
+            warmth = prefs.safe(SettingsKeys.READER_WARMTH) ?: light.warmth,
         ).sanitized(),
         goals = ReadingGoals(
-            minutesPerDay = prefs[SettingsKeys.GOAL_MINUTES_DAY] ?: 0,
-            booksPerYear = prefs[SettingsKeys.GOAL_BOOKS_YEAR] ?: 0,
-            reminder = prefs[SettingsKeys.REMINDER] ?: false,
-            reminderAt = prefs[SettingsKeys.REMINDER_AT] ?: ReadingGoals().reminderAt,
+            minutesPerDay = prefs.safe(SettingsKeys.GOAL_MINUTES_DAY) ?: 0,
+            booksPerYear = prefs.safe(SettingsKeys.GOAL_BOOKS_YEAR) ?: 0,
+            reminder = prefs.safe(SettingsKeys.REMINDER) ?: false,
+            reminderAt = prefs.safe(SettingsKeys.REMINDER_AT) ?: ReadingGoals().reminderAt,
         ).sanitized(),
-        readAloudRate = (prefs[SettingsKeys.READ_ALOUD_RATE] ?: 1f).coerceIn(0.5f, 3f),
-        syncFolder = prefs[SettingsKeys.SYNC_FOLDER],
-        keepScreenOn = prefs[SettingsKeys.KEEP_SCREEN_ON] ?: false,
-        comicRightToLeft = prefs[SettingsKeys.COMIC_RIGHT_TO_LEFT] ?: false,
-        catalogs = prefs[SettingsKeys.CATALOGS].orEmpty().lines().mapNotNull { line ->
+        readAloudRate = (prefs.safe(SettingsKeys.READ_ALOUD_RATE) ?: 1f).coerceIn(0.5f, 3f),
+        syncFolder = prefs.safe(SettingsKeys.SYNC_FOLDER),
+        keepScreenOn = prefs.safe(SettingsKeys.KEEP_SCREEN_ON) ?: false,
+        comicRightToLeft = prefs.safe(SettingsKeys.COMIC_RIGHT_TO_LEFT) ?: false,
+        catalogs = prefs.safe(SettingsKeys.CATALOGS).orEmpty().lines().mapNotNull { line ->
             val (title, url) = line.split('\t', limit = 2).takeIf { it.size == 2 } ?: return@mapNotNull null
             OpdsCatalog(title, url)
         },
         sortOption = sort,
         // A library sorted before the direction existed keeps the order it had.
-        sortDescending = prefs[SettingsKeys.SORT_DESCENDING] ?: sort.descendingByDefault,
-        filterOption = enumOr(prefs[SettingsKeys.FILTER_OPTION], FilterOption.ALL),
-        autoScrollSpeed = (prefs[SettingsKeys.AUTO_SCROLL_SPEED] ?: AutoScroll.DEFAULT_SPEED)
+        sortDescending = prefs.safe(SettingsKeys.SORT_DESCENDING) ?: sort.descendingByDefault,
+        filterOption = enumOr(prefs.safe(SettingsKeys.FILTER_OPTION), FilterOption.ALL),
+        autoScrollSpeed = (prefs.safe(SettingsKeys.AUTO_SCROLL_SPEED) ?: AutoScroll.DEFAULT_SPEED)
             .coerceIn(AutoScroll.MIN_SPEED, AutoScroll.MAX_SPEED),
-        readingFocus = enumOr(prefs[SettingsKeys.READING_FOCUS], ReadingFocus.OFF),
-        pdfNight = prefs[SettingsKeys.PDF_NIGHT] ?: false,
-        pdfCropMargins = prefs[SettingsKeys.PDF_CROP] ?: false,
-        isGridView = prefs[SettingsKeys.IS_GRID_VIEW] ?: true,
-        onboardingCompleted = prefs[SettingsKeys.ONBOARDING_COMPLETED] ?: false,
+        readingFocus = enumOr(prefs.safe(SettingsKeys.READING_FOCUS), ReadingFocus.OFF),
+        pdfNight = prefs.safe(SettingsKeys.PDF_NIGHT) ?: false,
+        pdfCropMargins = prefs.safe(SettingsKeys.PDF_CROP) ?: false,
+        isGridView = prefs.safe(SettingsKeys.IS_GRID_VIEW) ?: true,
+        onboardingCompleted = prefs.safe(SettingsKeys.ONBOARDING_COMPLETED) ?: false,
         readerScrollDirection = enumOr(
-            prefs[SettingsKeys.READER_SCROLL_DIRECTION], ScrollDirection.HORIZONTAL
+            prefs.safe(SettingsKeys.READER_SCROLL_DIRECTION), ScrollDirection.HORIZONTAL
         )
     )
 }
+
+/**
+ * The stored value of [key], or null when it is missing or of another type. A value of
+ * the wrong type (from a hand-edited backup, or a key whose type changed between versions)
+ * reads as unset instead of throwing ClassCastException on every launch; the next edit
+ * writes it back with the right type.
+ */
+internal inline fun <reified T : Any> Preferences.safe(key: Preferences.Key<T>): T? = asMap()[key] as? T
+
+/** Every setting the app writes, by key name, with a value of the type it is stored as. */
+internal fun settingTypes(): Map<String, Any> =
+    mutablePreferencesOf().also { it.write(AppSettings(syncFolder = "")) }.asMap().mapKeys { it.key.name }
 
 /** Writes the keys of [settings] that differ from what is stored, and only those. */
 internal fun MutablePreferences.applyChanges(settings: AppSettings) {

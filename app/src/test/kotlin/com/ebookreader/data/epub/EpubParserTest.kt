@@ -460,4 +460,46 @@ class EpubParserTest {
         parser.clearCache(book.path)
         assertTrue(cache.listFiles()!!.isEmpty())
     }
+
+    @Test
+    fun `a book without a package or without a readable spine is not a book`() {
+        val noOpf = epub("no-opf.epub", mapOf("mimetype" to "application/epub+zip", "META-INF/container.xml" to container))
+        assertNull(parser.readMetadata(noOpf.path))
+
+        val emptySpine = epub(
+            "empty-spine.epub",
+            mapOf("META-INF/container.xml" to container, "OEBPS/content.opf" to opf(manifest = "", spine = "")),
+        )
+        assertNull(parser.readMetadata(emptySpine.path))
+
+        val missingFiles = epub(
+            "missing.epub",
+            mapOf(
+                "META-INF/container.xml" to container,
+                "OEBPS/content.opf" to opf(
+                    manifest = """<item id="c1" href="gone.xhtml" media-type="application/xhtml+xml"/>""",
+                    spine = """<itemref idref="c1"/>""",
+                ),
+            ),
+        )
+        assertNull(parser.readMetadata(missingFiles.path))
+
+        assertNotNull(parser.readMetadata(standardBook().path))
+    }
+
+    @Test
+    fun `an unpacking left unfinished is done again`() {
+        val book = standardBook("resume.epub")
+        val first = parser.parseAndExtract(book.path)
+        val dir = first.extractedDir
+        // Simulate a kill mid-way under an older version: files missing, no marker.
+        File(dir, "OEBPS/Text/two.xhtml").delete()
+        File(dir, ".ebookreader-complete").delete()
+
+        val again = parser.parseAndExtract(book.path)
+        assertNotNull(again.chapterHtml(1))
+        assertTrue(File(again.extractedDir, ".ebookreader-complete").isFile)
+        // No staging folder is left behind.
+        assertFalse(cache.listFiles()!!.any { it.name.contains(".part") })
+    }
 }

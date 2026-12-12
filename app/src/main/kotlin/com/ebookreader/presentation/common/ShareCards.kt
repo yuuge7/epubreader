@@ -1,5 +1,7 @@
 package com.ebookreader.presentation.common
 
+import androidx.core.graphics.withTranslation
+import androidx.core.graphics.createBitmap
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -104,7 +106,7 @@ object ShareCards {
 
     /** The paper, its fore-edge down the right, and whatever [draw] puts on it. */
     private fun page(colors: BinderyColors, draw: (Canvas) -> Unit): Bitmap {
-        val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(WIDTH, HEIGHT)
         val canvas = Canvas(bitmap)
         canvas.drawColor(colors.paper.toArgb())
         val edge = 22f
@@ -171,12 +173,7 @@ object ShareCards {
             .build()
     }
 
-    private fun Canvas.draw(layout: StaticLayout, x: Float, y: Float) {
-        save()
-        translate(x, y)
-        layout.draw(this)
-        restore()
-    }
+    private fun Canvas.draw(layout: StaticLayout, x: Float, y: Float) = withTranslation(x, y) { layout.draw(this) }
 
     private fun fill(color: Color) = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color.toArgb() }
 }

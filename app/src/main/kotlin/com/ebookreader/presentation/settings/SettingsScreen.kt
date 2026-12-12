@@ -283,9 +283,7 @@ private fun LibrarySettings(settings: AppSettings, onEdit: ((AppSettings) -> App
 @Composable
 private fun DataSettings(settings: AppSettings, snackbar: SnackbarHostState, viewModel: DataViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    LaunchedEffect(state.message) {
-        state.message?.let { viewModel.consumeMessage(); snackbar.showSnackbar(it) }
-    }
+    com.ebookreader.presentation.common.ShowMessage(state.message, snackbar, viewModel::consumeMessage)
     var includeBooks by remember { mutableStateOf(true) }
     var confirmRestore by remember { mutableStateOf<android.net.Uri?>(null) }
     val exportPicker = rememberLauncherForActivityResult(

@@ -74,7 +74,7 @@ internal fun MarksPanel(
 ) {
     var tab by rememberSaveable { mutableIntStateOf(if (bookmarks.isEmpty() && highlights.isNotEmpty()) 1 else 0) }
     Column(Modifier.fillMaxWidth()) {
-        TabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
+        PrimaryTabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Bookmarks · ${bookmarks.size}") })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Highlights · ${highlights.size}") })
         }

@@ -79,13 +79,13 @@ data class ConvertedBook(
  */
 @Singleton
 class BookImporter @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
     private val bookRepository: BookRepository,
     private val epubParser: EpubParser,
     private val coverMaker: CoverMaker,
     private val converters: FormatConverters,
     private val textSearch: BookTextSearch,
-    @ApplicationScope private val appScope: CoroutineScope,
+    @param:ApplicationScope private val appScope: CoroutineScope,
 ) {
     sealed interface Result {
         /** The book as it is in the library afterwards, new or already there; null on failure. */
@@ -294,7 +294,9 @@ class BookImporter @Inject constructor(
             val candidate = File(booksDir, name)
             if (!candidate.exists()) return candidate
             val inLibrary = bookRepository.getBookByFilePath(candidate.absolutePath) != null
-            if (inLibrary && (expectedSize <= 0 || candidate.length() == expectedSize)) return candidate
+            // Without a size to compare, a name alone says nothing: a free name is taken,
+            // and the content hash tells a second copy of the same book apart afterwards.
+            if (inLibrary && expectedSize > 0 && candidate.length() == expectedSize) return candidate
         }
         return File(booksDir, fileName)
     }

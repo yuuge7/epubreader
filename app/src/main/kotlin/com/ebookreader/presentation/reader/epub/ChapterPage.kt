@@ -14,6 +14,7 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -22,6 +23,8 @@ import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -145,7 +148,6 @@ private const val HIDDEN_RESTYLE_DELAY_MS = 700L
  *
  * @param position applied once the page has loaded; only ever given to the page on screen.
  */
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun ChapterPage(
     document: ChapterDocument,
@@ -163,6 +165,47 @@ internal fun ChapterPage(
     onReady: (PageHandle) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // The WebView's renderer is a separate process the system may kill (memory) or that
+    // may crash on a page. Unhandled, that takes the whole app down with it. Handled, the
+    // dead WebView is dropped and the chapter loaded again in a new one, which reports
+    // ready and is put back at the reader's place. A chapter that keeps killing its
+    // renderer is shown as unavailable instead of looping.
+    var renderers by remember(document.url) { mutableIntStateOf(0) }
+    val shown = if (renderers < MAX_RENDERER_RESTARTS) document
+    else ChapterDocument(UNRENDERABLE_CHAPTER, document.url)
+    key(renderers) {
+        ChapterPageView(
+            document = shown, active = active, css = css, config = config, position = position,
+            highlights = highlights, assets = assets, paper = paper, autoScroll = autoScroll,
+            events = events, onReady = onReady, modifier = modifier,
+            onRendererGone = { renderers++ },
+        )
+    }
+}
+
+/** Renderer restarts for one chapter before it is given up as unshowable. */
+private const val MAX_RENDERER_RESTARTS = 3
+private const val UNRENDERABLE_CHAPTER =
+    "<html><head></head><body><p>This chapter could not be shown.</p></body></html>"
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun ChapterPageView(
+    document: ChapterDocument,
+    active: Boolean,
+    css: String,
+    config: PageConfig,
+    position: PositionRequest?,
+    highlights: List<Highlight>,
+    assets: WebViewAssetLoader,
+    paper: Color,
+    autoScroll: Float,
+    events: PageEvents,
+    onReady: (PageHandle) -> Unit,
+    onRendererGone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val latestOnRendererGone by rememberUpdatedState(onRendererGone)
     var webView by remember { mutableStateOf<WebView?>(null) }
     var ready by remember { mutableStateOf(false) }
     // The stylesheet the page is showing, so a change is pushed once and only once.
@@ -263,6 +306,14 @@ internal fun ChapterPage(
                             wv.post { latestEvents.onInternalLink(inBook, url.fragment) }
                         }
                         // External links go nowhere: the app is offline by design.
+                        return true
+                    }
+
+                    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                        // This WebView is unusable now; the composable makes a new one.
+                        if (webView === view) webView = null
+                        ready = false
+                        latestOnRendererGone()
                         return true
                     }
 
@@ -426,6 +477,7 @@ private fun refused() = WebResourceResponse(
  * so the intent survives someone loosening the settings above.
  */
 @Suppress("DEPRECATION")
+@SuppressLint("SetJavaScriptEnabled") // The reader's own script needs it; book scripts are blocked (BOOK_SCRIPT_POLICY).
 private fun WebSettings.applyReaderPolicy() {
     javaScriptEnabled = true
     // Every book is served from the same origin, so DOM storage would be one store

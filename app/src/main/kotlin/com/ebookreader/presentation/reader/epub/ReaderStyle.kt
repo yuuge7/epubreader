@@ -1,6 +1,7 @@
 package com.ebookreader.presentation.reader.epub
 
 import com.ebookreader.data.epub.insertAtEndOfHead
+import com.ebookreader.data.epub.insertIntoHead
 import com.ebookreader.domain.model.ReaderTypography
 import com.ebookreader.presentation.common.BinderyColors
 import com.ebookreader.presentation.common.ReadingPalettes
@@ -181,9 +182,21 @@ private fun pagedCss(t: ReaderTypography): String = buildString {
     append("p{orphans:2;widows:2;}\n")
 }
 
-/** The chapter with the reader's stylesheet as the last word in its head. */
+/**
+ * The chapter with the reader's stylesheet as the last word in its head, and a content
+ * policy as the first, so that none of the book's own scripts run. A chapter is untrusted
+ * markup: its scripts could call the page bridge (turn pages, fake taps) or watch what is
+ * read. The reader's script is injected by the app, which the policy does not restrict.
+ */
 internal fun chapterDocument(html: String, css: String): String =
-    insertAtEndOfHead(html, """<style id="$READER_STYLE_ID">$css</style>""")
+    insertIntoHead(
+        insertAtEndOfHead(html, """<style id="$READER_STYLE_ID">$css</style>"""),
+        BOOK_SCRIPT_POLICY,
+    )
+
+/** No script, plugin or form from the book itself. */
+internal const val BOOK_SCRIPT_POLICY =
+    """<meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; form-action 'none'">"""
 
 /** Yellow, green, blue, pink: one alpha laid over any page keeps the text readable. */
 private val HighlightInks = listOf(

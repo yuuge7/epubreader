@@ -36,7 +36,7 @@ data class PdfReaderUiState(
 @HiltViewModel
 class PdfReaderViewModel @Inject constructor(
     private val bookRepository: BookRepository,
-    @ApplicationScope private val appScope: CoroutineScope
+    @param:ApplicationScope private val appScope: CoroutineScope
 ) : ViewModel() {
 
     /** Page pictures for the thumbnail grid and for measuring margins; open while the book is. */
@@ -109,6 +109,7 @@ class PdfReaderViewModel @Inject constructor(
                     isFinished = book.readingStatus == ReadingStatus.FINISHED
                 )
             }
+            readingTime.bookOpened()
             loadBookmarks()
         }
     }
@@ -183,8 +184,10 @@ class PdfReaderViewModel @Inject constructor(
         !userInteracted && (pageToRestore > 0 || fraction > 0f)
 
     /** The renderer could not open the file (deleted, corrupt, unsupported). */
-    fun onRenderError(message: String) =
+    fun onRenderError(message: String) {
+        readingTime.bookFailed()
         _uiState.update { it.copy(error = message, isLoading = false) }
+    }
 
     fun toggleControls() = _uiState.update { it.copy(showControls = !it.showControls) }
     fun showThumbnails() = _uiState.update { it.copy(showThumbnails = true) }
@@ -284,7 +287,6 @@ class PdfReaderViewModel @Inject constructor(
     }
 
     override fun onCleared() {
-        super.onCleared()
         // viewModelScope is already cancelled here, so these run on appScope.
         onScreenPaused()
         thumbnails?.close()

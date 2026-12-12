@@ -28,7 +28,7 @@ class LibraryMaintenance @Inject constructor(
     private val textSearch: BookTextSearch,
     private val layouts: ChapterLayoutMigrator,
     private val epubParser: EpubParser,
-    @ApplicationScope private val appScope: CoroutineScope,
+    @param:ApplicationScope private val appScope: CoroutineScope,
 ) {
     private val started = AtomicBoolean(false)
 

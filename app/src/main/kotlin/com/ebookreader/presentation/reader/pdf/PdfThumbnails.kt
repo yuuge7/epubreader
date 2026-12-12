@@ -1,5 +1,6 @@
 package com.ebookreader.presentation.reader.pdf
 
+import androidx.core.graphics.createBitmap
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
@@ -48,7 +49,7 @@ class PdfThumbnails private constructor(
                     if (closed || index !in 0 until renderer.pageCount) return@withContext null
                     renderer.openPage(index).use { page ->
                     val height = (width.toFloat() * page.height / page.width).toInt().coerceIn(1, width * 3)
-                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    val bitmap = createBitmap(width, height)
                     // PDF pages are transparent where nothing is drawn; paper is white.
                     bitmap.eraseColor(Color.WHITE)
                     page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -121,7 +122,15 @@ class PdfThumbnails private constructor(
 
         fun open(file: File): PdfThumbnails? = runCatching {
             val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-            PdfThumbnails(fd, PdfRenderer(fd))
+            // PdfRenderer throws on a damaged or password-protected file; the descriptor
+            // must not be left open behind it.
+            val renderer = try {
+                PdfRenderer(fd)
+            } catch (e: Exception) {
+                runCatching { fd.close() }
+                throw e
+            }
+            PdfThumbnails(fd, renderer)
         }.getOrNull()
     }
 }

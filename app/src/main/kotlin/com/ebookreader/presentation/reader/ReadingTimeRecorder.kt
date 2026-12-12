@@ -26,6 +26,25 @@ class ReadingTimeRecorder(
     /** The book being read; time is not recorded until it is set. */
     var bookId: Long = -1L
 
+    /**
+     * Whether the book is open on screen. Until it is, time is not recorded: a book that
+     * fails to open, or is still loading, has not been read (and must not become the
+     * library's "Continue" book because of the seconds spent on its error).
+     */
+    private var bookShown = false
+
+    /** The book has opened and is on screen: from now on the time counts. */
+    fun bookOpened() {
+        tracker.takeUnsavedSeconds()
+        bookShown = true
+    }
+
+    /** The book turned out unreadable after all: what was timed so far is dropped. */
+    fun bookFailed() {
+        bookShown = false
+        tracker.takeUnsavedSeconds()
+    }
+
     /** Starts (or continues) the clock; [scope] runs the minute-by-minute flush. */
     fun resume(scope: CoroutineScope) {
         tracker.resume()
@@ -51,7 +70,7 @@ class ReadingTimeRecorder(
 
     private fun flush() {
         val seconds = tracker.takeUnsavedSeconds()
-        if (seconds <= 0L || bookId <= 0L) return
+        if (seconds <= 0L || bookId <= 0L || !bookShown) return
         val id = bookId
         appScope.launch { bookRepository.addReadingSeconds(id, seconds) }
     }

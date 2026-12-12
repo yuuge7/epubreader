@@ -60,12 +60,7 @@ fun CatalogScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var addingCatalog by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(state.message) {
-        state.message?.let {
-            viewModel.consumeMessage()
-            snackbar.showSnackbar(it)
-        }
-    }
+    com.ebookreader.presentation.common.ShowMessage(state.message, snackbar, viewModel::consumeMessage)
 
     fun goBack() {
         when {

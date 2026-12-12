@@ -1,5 +1,7 @@
 package com.ebookreader.presentation.widget
 
+import androidx.core.graphics.scale
+import androidx.core.graphics.createBitmap
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -37,6 +39,11 @@ internal fun openBookIntent(context: Context, bookId: Long?): Intent =
 
 internal const val ACTION_OPEN_BOOK = "com.ebookreader.action.OPEN_BOOK"
 
+/** Tells the launcher a book's shortcut was used, so it ranks the shortcuts it offers. */
+internal fun reportBookShortcutUsed(context: Context, bookId: Long) {
+    runCatching { ShortcutManagerCompat.reportShortcutUsed(context, "book_$bookId") }
+}
+
 /**
  * The launcher's shortcuts: a long press on the app icon lists the last three books read,
  * each opening straight into its reader.
@@ -67,13 +74,13 @@ object BookShortcuts {
         } ?: return plainIcon(book)
         val side = minOf(cover.width, cover.height)
         val square = Bitmap.createBitmap(cover, (cover.width - side) / 2, 0, side, side)
-        return IconCompat.createWithBitmap(Bitmap.createScaledBitmap(square, 192, 192, true))
+        return IconCompat.createWithBitmap(square.scale(192, 192))
     }
 
     /** A coverless book: its initial on its cloth. */
     private fun plainIcon(book: Book): IconCompat {
         val size = 192
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(size, size)
         val canvas = Canvas(bitmap)
         val cloth = com.ebookreader.presentation.common.clothFor(book.title)
         canvas.drawColor(android.graphics.Color.argb(255, (cloth.red * 255).toInt(), (cloth.green * 255).toInt(), (cloth.blue * 255).toInt()))
@@ -129,7 +136,9 @@ class ContinueReadingTileService : TileService() {
                     )
                 )
             } else {
+                // Only below API 34, where the Intent overload is the one there is.
                 @Suppress("DEPRECATION")
+                @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated")
                 startActivityAndCollapse(intent)
             }
         }

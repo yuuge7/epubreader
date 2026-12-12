@@ -121,22 +121,39 @@ class EpubParser(private val cacheDir: File) {
         )
     }
 
+    /**
+     * Unpacks into a folder of its own and moves it into place only once every file is
+     * out, marked complete. A folder left half-written (the app killed mid-way) used to be
+     * taken for the book from then on, its missing chapters shown as unavailable.
+     */
     private fun extract(epubFile: File, extractDir: File) {
-        if (extractDir.exists() && extractDir.listFiles()?.isNotEmpty() == true) return
-        extractDir.mkdirs()
-        val root = extractDir.canonicalFile
-        ZipFile(epubFile).use { zip ->
-            zip.entries().asSequence().forEach { entry ->
-                val out = File(extractDir, entry.name)
-                // Zip Slip guard: an entry named "../../databases/x" must not be able
-                // to write outside the extraction directory.
-                if (!out.isInside(root)) return@forEach
-                if (entry.isDirectory) out.mkdirs()
-                else {
-                    out.parentFile?.mkdirs()
-                    zip.getInputStream(entry).use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+        if (File(extractDir, EXTRACTED_MARKER).isFile) return
+        // Unpacked by an older version (no marker), or never finished: start again.
+        if (extractDir.exists()) extractDir.deleteRecursively()
+        val staging = File(extractDir.parentFile, "${extractDir.name}.part${System.nanoTime()}")
+        try {
+            staging.mkdirs()
+            val root = staging.canonicalFile
+            ZipFile(epubFile).use { zip ->
+                zip.entries().asSequence().forEach { entry ->
+                    val out = File(staging, entry.name)
+                    // Zip Slip guard: an entry named "../../databases/x" must not be able
+                    // to write outside the extraction directory.
+                    if (!out.isInside(root)) return@forEach
+                    if (entry.isDirectory) out.mkdirs()
+                    else {
+                        out.parentFile?.mkdirs()
+                        zip.getInputStream(entry).use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+                    }
                 }
             }
+            File(staging, EXTRACTED_MARKER).writeText("")
+            // Another open of the same book may have finished first; its copy is as good.
+            if (!staging.renameTo(extractDir) && !File(extractDir, EXTRACTED_MARKER).isFile) {
+                throw java.io.IOException("Could not unpack the book")
+            }
+        } finally {
+            if (staging.exists()) staging.deleteRecursively()
         }
     }
 
@@ -498,13 +515,17 @@ class EpubParser(private val cacheDir: File) {
     /**
      * Title, author, cover, series and blurb, read from the zip without unpacking the
      * book or reading its chapters: a few hundred milliseconds where a full parse of a
-     * large book took seconds.
+     * large book took seconds. Null when the file is not an EPUB the reader can show.
      */
     fun readMetadata(filePath: String, withCover: Boolean = true): EpubMetadata? = try {
         ZipFile(File(filePath)).use { zip ->
             val files = ZipFiles(zip)
             val pkg = readPackage(files)
             val opf = pkg.opf
+            // No package document, or a spine with nothing in it to read: not a book the
+            // reader can show, however it is named. It used to import and open blank.
+            if (pkg.rawOpf.isBlank()) return null
+            if (opf.spine.none { id -> opf.manifest[id]?.path?.let(files::exists) == true }) return null
             EpubMetadata(
                 title = opf.title,
                 author = opf.author,
@@ -633,6 +654,8 @@ class EpubParser(private val cacheDir: File) {
 
     private companion object {
         const val NCX_MEDIA_TYPE = "application/x-dtbncx+xml"
+        /** Written last into an unpacked book: the folder is complete. */
+        const val EXTRACTED_MARKER = ".ebookreader-complete"
         val LegacyNcxPattern = Regex("""media-type="application/x-dtbncx\+xml"[^>]*href="([^"]+)"""")
         val Whitespace = Regex("""\s+""")
     }

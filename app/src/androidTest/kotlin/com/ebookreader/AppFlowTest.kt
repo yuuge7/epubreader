@@ -1,15 +1,15 @@
 package com.ebookreader
 
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.core.content.FileProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -78,11 +78,14 @@ class AppFlowTest {
     @Test
     fun a_book_opened_from_outside_is_imported_and_shows_its_contents() {
         val book = writeEpub(File(context.cacheDir, "flow-test-${System.nanoTime()}.epub"))
+        // The app opens content:// links only, as other apps send them.
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", book)
         scenario?.onActivity { activity ->
             activity.startActivity(
                 Intent(activity, MainActivity::class.java)
                     .setAction(Intent.ACTION_VIEW)
-                    .setDataAndType(Uri.fromFile(book), "application/epub+zip")
+                    .setDataAndType(uri, "application/epub+zip")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             )
         }
         // The reader opens on the book, named from its contents.

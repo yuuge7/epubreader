@@ -30,7 +30,7 @@ android {
         minSdk = 26
         // Play requires the current target level for updates; staying behind it blocks
         // publishing entirely, so this must not drift again.
-        targetSdk = 36
+        targetSdk = 37
         // versionCode must increase for every published build; versionName drives the
         // release tag and title (see .github/workflows/release.yml).
         versionCode = 7
@@ -143,7 +143,7 @@ dependencies {
     implementation(libs.coil.compose)
 
     // PDF Viewer — Maven Central, no JitPack required
-    implementation("io.github.afreakyelf:Pdf-Viewer:2.1.1")
+    implementation(libs.pdf.viewer)
 
     // RecyclerView (for PDF scrolling helper)
     implementation(libs.androidx.recyclerview)

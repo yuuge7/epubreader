@@ -42,10 +42,10 @@ import javax.inject.Singleton
  */
 @Singleton
 class FolderSync @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
     private val backupManager: StatsBackupManager,
     private val settingsRepository: SettingsRepository,
-    @ApplicationScope private val appScope: CoroutineScope,
+    @param:ApplicationScope private val appScope: CoroutineScope,
 ) {
     sealed interface Result {
         data class Synced(val sessionsAdded: Int, val highlightsAdded: Int) : Result

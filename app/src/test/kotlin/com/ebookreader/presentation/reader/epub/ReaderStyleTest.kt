@@ -98,4 +98,20 @@ class ReaderStyleTest {
         )
         assertTrue(doc, doc.contains("""<link rel="stylesheet" href="b.css"/><style id="$READER_STYLE_ID">p{}</style>"""))
     }
+
+    @Test
+    fun `book scripts are switched off before anything in the head`() {
+        val doc = chapterDocument(
+            """<html><head><script src="a.js"></script></head><body>t</body></html>""",
+            "p{}"
+        )
+        val policy = doc.indexOf(BOOK_SCRIPT_POLICY)
+        assertTrue(doc, policy >= 0)
+        assertTrue(doc, policy < doc.indexOf("<script"))
+    }
+
+    @Test
+    fun `a chapter without a head still gets the policy`() {
+        assertTrue(chapterDocument("<p>hi</p>", "p{}").contains(BOOK_SCRIPT_POLICY))
+    }
 }

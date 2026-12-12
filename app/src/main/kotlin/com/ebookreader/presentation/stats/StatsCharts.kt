@@ -105,7 +105,7 @@ fun DayMarks(days: List<Pair<LocalDate, Long>>, modifier: Modifier = Modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val pick = selected?.let { days.getOrNull(it) }
             Text(
-                if (pick != null) "${pick.first.format(DayFormat)} · ${if (pick.second > 0) formatSessionTime(pick.second) else "no reading"}"
+                if (pick != null) "${pick.first.format(dayFormat())} · ${if (pick.second > 0) formatSessionTime(pick.second) else "no reading"}"
                 else "Tap a day",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -128,7 +128,8 @@ fun DayMarks(days: List<Pair<LocalDate, Long>>, modifier: Modifier = Modifier) {
     }
 }
 
-private val DayFormat = DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault())
+/** Made per use: the device's language can change while the app runs. */
+private fun dayFormat(): DateTimeFormatter = DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault())
 
 /**
  * One series of columns: the current period in bookcloth, the others a lighter step of
@@ -147,7 +148,7 @@ fun PeriodBars(
     val measurer = rememberTextMeasurer()
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = c.graphite)
     val valueStyle = Bindery.type.numeralCaption.copy(color = c.ink)
-    var selected by remember(values) { mutableStateOf(emphasis) }
+    var selected by remember(values) { mutableIntStateOf(emphasis) }
     val max = (values.maxOrNull() ?: 0L).coerceAtLeast(1L)
     val muted = c.bookcloth.copy(alpha = 0.42f).compositeOver(c.page)
 

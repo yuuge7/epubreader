@@ -63,8 +63,8 @@ data class ReadAloudState(
  */
 @Singleton
 class ReadAloudController @Inject constructor(
-    @ApplicationContext private val context: Context,
-    @ApplicationScope private val appScope: CoroutineScope,
+    @param:ApplicationContext private val context: Context,
+    @param:ApplicationScope private val appScope: CoroutineScope,
 ) {
     private val _state = MutableStateFlow(ReadAloudState())
     val state: StateFlow<ReadAloudState> = _state.asStateFlow()

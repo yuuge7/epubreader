@@ -89,12 +89,7 @@ fun LibraryScreen(
 
     // Errors and confirmations pass by at the foot of the screen instead of shoving the
     // shelves down; they used to sit in the layout as a card until dismissed.
-    LaunchedEffect(uiState.message) {
-        uiState.message?.let {
-            viewModel.consumeMessage()
-            snackbar.showSnackbar(it)
-        }
-    }
+    com.ebookreader.presentation.common.ShowMessage(uiState.message, snackbar, viewModel::consumeMessage)
 
     BackHandler(enabled = uiState.isSelecting) { viewModel.clearSelection() }
     BackHandler(enabled = uiState.isSearchActive && !uiState.isSelecting) { viewModel.toggleSearch() }

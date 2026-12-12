@@ -1,5 +1,6 @@
 package com.ebookreader.data.library
 
+import androidx.core.graphics.createBitmap
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -17,7 +18,7 @@ import javax.inject.Singleton
  */
 @Singleton
 class CoverMaker @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
 ) {
     private val coversDir: File get() = File(context.filesDir, "covers").also { it.mkdirs() }
 
@@ -42,7 +43,7 @@ class CoverMaker @Inject constructor(
                 renderer.openPage(0).use { page ->
                     val width = COVER_WIDTH
                     val height = (width.toFloat() * page.height / page.width).toInt().coerceIn(1, width * 3)
-                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    val bitmap = createBitmap(width, height)
                     // PDF pages are transparent where nothing is drawn; paper is white.
                     bitmap.eraseColor(Color.WHITE)
                     page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
