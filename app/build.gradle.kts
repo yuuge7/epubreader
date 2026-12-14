@@ -33,8 +33,8 @@ android {
         targetSdk = 37
         // versionCode must increase for every published build; versionName drives the
         // release tag and title (see .github/workflows/release.yml).
-        versionCode = 7
-        versionName = "3.0"
+        versionCode = 8
+        versionName = "4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
