@@ -1,5 +1,7 @@
 package com.ebookreader.data.convert
 
+import com.ebookreader.data.library.readAtMost
+import com.ebookreader.domain.model.parseSeriesIndex
 import android.util.Base64
 import com.ebookreader.data.convert.EpubWriter.xml
 import org.xmlpull.v1.XmlPullParser
@@ -16,6 +18,9 @@ import java.util.zip.ZipInputStream
  */
 object Fb2Converter {
 
+    /** A book as XML, its pictures in it. */
+    private const val MAX_BOOK_BYTES = 64L shl 20
+
     private const val XLINK = "http://www.w3.org/1999/xlink"
 
     /** Base64 decoding, swappable so the converter runs in JVM tests. */
@@ -30,7 +35,7 @@ object Fb2Converter {
             while (true) {
                 val entry = zip.nextEntry ?: break
                 if (!entry.isDirectory && entry.name.endsWith(".fb2", ignoreCase = true)) {
-                    return convert(zip.readBytes(), fallbackTitle)
+                    return convert(zip.readAtMost(MAX_BOOK_BYTES), fallbackTitle)
                 }
             }
         }
@@ -68,7 +73,7 @@ object Fb2Converter {
                             "author" -> authors += readAuthor(parser)
                             "sequence" -> if (series == null) {
                                 series = parser.getAttributeValue(null, "name")?.trim()?.ifBlank { null }
-                                seriesIndex = parser.getAttributeValue(null, "number")?.toFloatOrNull()
+                                seriesIndex = parser.getAttributeValue(null, "number")?.let(::parseSeriesIndex)
                             }
                             "image" -> coverId = href(parser)?.removePrefix("#")
                         }

@@ -1,5 +1,6 @@
 package com.ebookreader.data.convert
 
+import com.ebookreader.data.epub.visibleText
 import com.ebookreader.data.convert.EpubWriter.xml
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -146,6 +147,7 @@ object MarkdownConverter {
 
     private val FrontMatter = Regex("""^---\n(.*?)\n---\n""", RegexOption.DOT_MATCHES_ALL)
     private val Heading = Regex("""^#{1,6} """)
+    private val ClosingMarks = Regex("""\s#+\s*$""")
     private val Rule = Regex("""^(\*\s*\*\s*\*|-\s*-\s*-|_\s*_\s*_)[\s*_-]*$""")
     private val ListMarker = Regex("""^([-*+]|\d+[.)])\s+""")
     private val CodeSpan = Regex("""`([^`]+)`""")
@@ -154,6 +156,8 @@ object MarkdownConverter {
     private val Strong = Regex("""(\*\*|__)(?=\S)(.+?)(?<=\S)\1""")
     private val Emphasis = Regex("""(?<![*\w])([*_])(?=\S)(.+?)(?<=\S)\1(?![*\w])""")
     private val CodePlaceholder = Regex("""\uE000(\d+)\uE000""")
+    private val TagPlaceholder = Regex("""\uE001(\d+)\uE001""")
+    private val Placeholders = Regex("""[\uE000\uE001]""")
 
     fun convert(bytes: ByteArray, fallbackTitle: String): GeneratedBook {
         requireText(bytes)
@@ -174,7 +178,7 @@ object MarkdownConverter {
         val lines = text.lines()
         val h1 = lines.count { it.startsWith("# ") }
         val chapterLevel = if (h1 <= 1) 2 else 1
-        if (title == null) title = lines.firstOrNull { it.startsWith("# ") }?.removePrefix("# ")?.trim()
+        if (title == null) title = lines.firstOrNull { it.startsWith("# ") }?.let(::plainHeading)
 
         val chapters = mutableListOf<GeneratedChapter>()
         var chunk = mutableListOf<String>()
@@ -189,7 +193,7 @@ object MarkdownConverter {
             val level = if (inFence) 0 else line.takeWhile { it == '#' }.length
             if (level == chapterLevel && line.getOrNull(level) == ' ') {
                 flush()
-                chunkTitle = line.drop(level).trim()
+                chunkTitle = plainHeading(line)
             }
             chunk += line
         }
@@ -233,7 +237,7 @@ object MarkdownConverter {
                 Heading.containsMatchIn(trimmed) -> {
                     endPara()
                     val level = trimmed.takeWhile { it == '#' }.length
-                    out.append("<h$level>").append(inline(trimmed.drop(level).trim().trimEnd('#').trim())).append("</h$level>\n")
+                    out.append("<h$level>").append(inline(headingWords(trimmed))).append("</h$level>\n")
                 }
                 Rule.matches(trimmed) -> { endPara(); out.append("<hr/>\n") }
                 trimmed.startsWith(">") && depth < MAX_QUOTE_DEPTH -> {
@@ -271,20 +275,34 @@ object MarkdownConverter {
         return out.toString()
     }
 
+    /** A heading's words, for the contents: "## The *Red* Room ##" is "The Red Room". */
+    private fun plainHeading(line: String): String =
+        visibleText(inline(headingWords(line.trim()))).trim()
+
+    /** Without the marks: closing ones follow a space, so "# Learning C#" keeps its own. */
+    private fun headingWords(line: String): String =
+        line.trimStart('#').replace(ClosingMarks, "").trim()
+
     /** Inline Markdown: code first (nothing inside it is markup), then links, emphasis. */
     internal fun inline(text: String): String {
         val codes = mutableListOf<String>()
+        val tags = mutableListOf<String>()
         // Placeholders from the private use area: xml() drops control characters.
-        var s = CodeSpan.replace(text) { codes += it.groupValues[1]; "\uE000${codes.size - 1}\uE000" }
+        var s = CodeSpan.replace(Placeholders.replace(text, "")) { codes += it.groupValues[1]; "\uE000${codes.size - 1}\uE000" }
         s = xml(s)
         s = Image.replace(s) { it.groupValues[1] }
         s = Link.replace(s) {
             val href = it.groupValues[2]
             if (AnyScheme.containsMatchIn(href) && !SafeLinkScheme.containsMatchIn(href)) it.groupValues[1]
-            else "<a href=\"$href\">${it.groupValues[1]}</a>"
+            else {
+                // Set aside: an address like "my_first_page_.html" is not emphasis.
+                tags += "<a href=\"$href\">"
+                "\uE001${tags.lastIndex}\uE001${it.groupValues[1]}</a>"
+            }
         }
         s = Strong.replace(s) { "<strong>${it.groupValues[2]}</strong>" }
         s = Emphasis.replace(s) { "<em>${it.groupValues[2]}</em>" }
+        s = TagPlaceholder.replace(s) { tags[it.groupValues[1].toInt()] }
         s = CodePlaceholder.replace(s) { "<code>${xml(codes[it.groupValues[1].toInt()])}</code>" }
         return s
     }

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -92,7 +93,7 @@ class BookDetailViewModel @Inject constructor(
 
     fun markFinished() {
         val b = book.value ?: return
-        viewModelScope.launch { bookRepository.markBookFinished(b.id, b.totalPages.coerceAtLeast(1)) }
+        viewModelScope.launch { bookRepository.markBookFinished(b.id, b.totalPages) }
     }
 
     fun markUnread() {
@@ -160,8 +161,8 @@ fun BookDetailScreen(
     val message by viewModel.message.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     com.ebookreader.presentation.common.ShowMessage(message, snackbar, viewModel::consumeMessage)
-    var editing by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
     var coverMenu by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let(viewModel::setCover)

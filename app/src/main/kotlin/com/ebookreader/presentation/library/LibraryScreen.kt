@@ -297,7 +297,16 @@ fun LibraryScreen(
         )
     }
 
-    if (confirmDelete) {
+    // Brought back after the app was killed, these questions are about a selection that is
+    // no longer there.
+    LaunchedEffect(uiState.isSelecting) {
+        if (!uiState.isSelecting) {
+            confirmDelete = false
+            pickCollection = false
+        }
+    }
+
+    if (confirmDelete && uiState.isSelecting) {
         val count = uiState.selection.size
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -317,7 +326,7 @@ fun LibraryScreen(
         )
     }
 
-    if (pickCollection) {
+    if (pickCollection && uiState.isSelecting) {
         CollectionPickerDialog(
             collections = uiState.collections,
             onPick = { id -> viewModel.addSelectedToCollection(id, null); pickCollection = false },
@@ -905,7 +914,7 @@ private fun CollectionPickerDialog(
     onCreate: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add to a collection") },

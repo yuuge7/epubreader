@@ -51,4 +51,16 @@ class SpeechSegmenterTest {
             texts(visibleText(html)),
         )
     }
+
+    @Test
+    fun `Chinese and Japanese sentences end without a space`() {
+        assertEquals(listOf("你好。", "你去哪儿？", "「はい。」", "そうです。"), texts("你好。你去哪儿？「はい。」そうです。"))
+    }
+
+    @Test
+    fun `text without a single space is still cut short enough to speak`() {
+        val parts = SpeechSegmenter.split("字".repeat(9000))
+        assertTrue(parts.all { it.text.length <= 1000 })
+        assertEquals(9000, parts.sumOf { it.text.length })
+    }
 }

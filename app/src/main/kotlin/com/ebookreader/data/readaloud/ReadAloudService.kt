@@ -5,14 +5,19 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
+import androidx.core.content.ContextCompat
 import com.ebookreader.R
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +43,13 @@ class ReadAloudService : Service() {
     private lateinit var session: MediaSession
     private var inForeground = false
 
+    /** Headphones pulled out: stop, rather than carry on aloud to the whole room. */
+    private val headphonesOut = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) readAloud.pause()
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -58,6 +70,9 @@ class ReadAloudService : Service() {
             })
             isActive = true
         }
+        ContextCompat.registerReceiver(
+            this, headphonesOut, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         scope.launch {
             // The notification changes with play/pause and the chapter, not every sentence.
             readAloud.state
@@ -93,10 +108,13 @@ class ReadAloudService : Service() {
         }
         if (!state.isActive) {
             stopForeground(STOP_FOREGROUND_REMOVE)
+            // Started again before it is gone, it has to go to the foreground again.
+            inForeground = false
             session.isActive = false
             stopSelf()
             return
         }
+        session.isActive = true
         session.setMetadata(
             MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, state.title)
@@ -152,6 +170,7 @@ class ReadAloudService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        unregisterReceiver(headphonesOut)
         session.release()
         super.onDestroy()
     }

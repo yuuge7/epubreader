@@ -131,11 +131,12 @@ object MobiConverter {
             val count = int(r0, start + 8)
             val out = mutableMapOf<Int, MutableList<ByteArray>>()
             var p = start + 12
-            repeat(count) {
-                if (p + 8 > r0.size) return@repeat
+            // The count is the file's word; a damaged one can claim two thousand million.
+            for (i in 0 until count) {
+                if (p + 8 > r0.size) break
                 val type = int(r0, p)
                 val length = int(r0, p + 4)
-                if (length < 8 || p + length > r0.size) return@repeat
+                if (length < 8 || length > r0.size - p) break
                 out.getOrPut(type) { mutableListOf() } += r0.copyOfRange(p + 8, p + length)
                 p += length
             }

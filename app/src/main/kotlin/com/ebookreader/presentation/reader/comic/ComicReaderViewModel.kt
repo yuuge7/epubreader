@@ -10,6 +10,8 @@ import com.ebookreader.domain.model.Book
 import com.ebookreader.domain.model.ReadingStatus
 import com.ebookreader.domain.model.pageProgress
 import com.ebookreader.domain.repository.BookRepository
+import com.ebookreader.presentation.reader.OrderedWrites
+import com.ebookreader.presentation.reader.epub.openErrorMessage
 import com.ebookreader.presentation.reader.ReadingTimeRecorder
 import com.ebookreader.presentation.reader.pdf.pageLabel
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -59,6 +61,7 @@ class ComicReaderViewModel @Inject constructor(
     val uiState: StateFlow<ComicReaderUiState> = _uiState.asStateFlow()
 
     private val readingTime = ReadingTimeRecorder(bookRepository, appScope).also { it.bookId = bookId }
+    private val writes = OrderedWrites(appScope)
 
     private var zip: ZipFile? = null
     private var pages: List<ZipEntry> = emptyList()
@@ -92,7 +95,13 @@ class ComicReaderViewModel @Inject constructor(
             }
         }
         opened.onFailure {
-            _uiState.update { it.copy(isLoading = false, error = "This comic could not be opened") }
+            val missing = withContext(Dispatchers.IO) { !File(book.filePath).isFile }
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    error = if (missing) openErrorMessage(java.io.FileNotFoundException()) else "This comic could not be opened",
+                )
+            }
         }
         val (file, entries) = opened.getOrNull() ?: return
         if (entries.isEmpty()) {
@@ -132,19 +141,25 @@ class ComicReaderViewModel @Inject constructor(
 
     fun onPageSettled(page: Int) {
         val total = pages.size
-        if (total == 0 || page == currentPage) return
-        currentPage = page
-        appScope.launch {
-            bookRepository.updateReadingProgress(
-                bookId, page, total, progress = pageProgress(page, total), positionLabel = pageLabel(page, total),
-            )
+        if (total == 0) return
+        val moved = page != currentPage
+        if (moved) {
+            currentPage = page
+            writes.launch {
+                bookRepository.updateReadingProgress(
+                    bookId, page, total, progress = pageProgress(page, total), positionLabel = pageLabel(page, total),
+                )
+            }
+            // Going back into a finished comic is reading it again, and is saved as such.
+            if (page < total - 1) _uiState.update { it.copy(isFinished = false) }
         }
-        if (page == total - 1 && !_uiState.value.isFinished) markAsFinished()
+        // A comic of one page is read by looking at it: there is no page to turn to.
+        if (page == total - 1 && (moved || total == 1) && !_uiState.value.isFinished) markAsFinished()
     }
 
     fun markAsFinished() {
         val total = pages.size.coerceAtLeast(1)
-        appScope.launch { bookRepository.markBookFinished(bookId, total) }
+        writes.launch { bookRepository.markBookFinished(bookId, total) }
         _uiState.update { it.copy(isFinished = true) }
     }
 

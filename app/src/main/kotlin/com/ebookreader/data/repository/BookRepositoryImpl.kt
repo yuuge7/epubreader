@@ -17,6 +17,7 @@ import com.ebookreader.domain.model.*
 import com.ebookreader.domain.repository.BookRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -33,6 +34,7 @@ class BookRepositoryImpl @Inject constructor(
     private val readingSessionDao: ReadingSessionDao,
     private val bookTextDao: BookTextDao,
     private val epubParser: EpubParser,
+    private val resets: ProgressResets,
     @param:ApplicationContext private val context: Context
 ) : BookRepository {
 
@@ -53,8 +55,11 @@ class BookRepositoryImpl @Inject constructor(
         return books.map { entities -> entities.map { it.toDomain() }.sortedBy(sort, descending) }
     }
 
+    /** Here and not in SQL, whose LIKE knows the letter case of English only. */
     override fun searchBooks(query: String): Flow<List<Book>> =
-        bookDao.searchBooks(query).map { it.map { entity -> entity.toDomain() } }
+        bookDao.getAllBooks().map { entities ->
+            entities.filter { matchesSearch(query, it.title, it.author) }.map { it.toDomain() }
+        }
 
     override fun getFavoriteBooks(): Flow<List<Book>> =
         bookDao.getFavoriteBooks().map { it.map { entity -> entity.toDomain() } }
@@ -69,7 +74,7 @@ class BookRepositoryImpl @Inject constructor(
         bookDao.getBooksInSeries(series).map { it.toDomain() }
 
     override suspend fun getBooksByIds(ids: List<Long>): List<Book> =
-        if (ids.isEmpty()) emptyList() else bookDao.getBooksByIds(ids).map { it.toDomain() }
+        ids.chunked(MAX_QUERY_IDS).flatMap { bookDao.getBooksByIds(it) }.map { it.toDomain() }
 
     override suspend fun updateTextMetrics(bookId: Long, textLength: Int, chapterWeights: List<Int>) =
         bookDao.updateTextMetrics(bookId, textLength, chapterWeights.toColumn())
@@ -78,7 +83,7 @@ class BookRepositoryImpl @Inject constructor(
         bookDao.updateSeries(bookId, series?.trim()?.ifBlank { null }, seriesIndex)
 
     override suspend fun updateFavorite(bookIds: List<Long>, isFavorite: Boolean) {
-        if (bookIds.isNotEmpty()) bookDao.updateFavorite(bookIds, isFavorite)
+        database.withTransaction { bookIds.chunked(MAX_QUERY_IDS).forEach { bookDao.updateFavorite(it, isFavorite) } }
     }
 
     override suspend fun getBookById(id: Long): Book? =
@@ -110,6 +115,9 @@ class BookRepositoryImpl @Inject constructor(
     override suspend fun updateReadingSettings(bookId: Long, settings: BookReadingSettings?) =
         bookDao.updateReadingSettings(bookId, ReadingSettingsCodec.encode(settings))
 
+    override suspend fun updateFile(bookId: Long, filePath: String, fileSize: Long, contentHash: String?) =
+        bookDao.updateFile(bookId, filePath, fileSize, contentHash)
+
     override suspend fun insertBook(book: Book): Long =
         bookDao.insertBook(BookEntity.fromDomain(book))
 
@@ -124,7 +132,8 @@ class BookRepositoryImpl @Inject constructor(
      * either rule and used to be left behind forever: the copy made at import, the
      * extracted cover, and the EPUB extraction cache.
      */
-    override suspend fun deleteBook(book: Book) {
+    // To the end once begun: closing the screen halfway used to leave the files behind.
+    override suspend fun deleteBook(book: Book): Unit = withContext(NonCancellable) {
         bookDao.deleteBook(BookEntity.fromDomain(book))
         // The search index is a virtual table, which takes no foreign keys.
         bookTextDao.deleteForBook(book.id)
@@ -135,6 +144,7 @@ class BookRepositoryImpl @Inject constructor(
             deleteIfOwned(book.filePath)
             book.coverPath?.let(::deleteIfOwned)
             runCatching { epubParser.clearCache(book.filePath) }
+            Unit
         }
     }
 
@@ -154,6 +164,7 @@ class BookRepositoryImpl @Inject constructor(
         scrollFraction: Float,
         progress: Float,
         positionLabel: String?,
+        reachedPage: Int,
     ) {
         bookDao.updateReadingPosition(
             bookId = bookId,
@@ -161,6 +172,7 @@ class BookRepositoryImpl @Inject constructor(
             scrollFraction = scrollFraction.coerceIn(0f, 1f),
             progress = progress.coerceIn(0f, 1f),
             positionLabel = positionLabel,
+            reachedPage = reachedPage,
             lastPageIndex = (totalPages - 1).coerceAtLeast(0),
             timestamp = Date().time
         )
@@ -177,7 +189,10 @@ class BookRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun resetReadingProgress(bookId: Long) = bookDao.resetProgress(bookId)
+    override suspend fun resetReadingProgress(bookId: Long) {
+        bookDao.resetProgress(bookId)
+        resets.mark(bookId)
+    }
 
     override suspend fun updateFavorite(bookId: Long, isFavorite: Boolean) =
         bookDao.updateFavorite(bookId, isFavorite)

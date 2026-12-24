@@ -68,7 +68,7 @@ class OpdsClient @Inject constructor() {
                 val kind = link.kind ?: SourceKind.detect(URL(finalUrl).path.substringAfterLast('/'), connection.contentType)
                     ?: throw CatalogException("This app cannot open ${link.title ?: connection.contentType ?: "this format"}")
                 val name = safeName(title) + "." + kind.extensions.first()
-                val out = File(dir, "download_${System.nanoTime()}_$name")
+                val out = File.createTempFile("download_", null, dir)
                 val total = connection.contentLengthLong.takeIf { it > 0 } ?: link.length ?: -1L
                 try {
                     connection.inputStream.use { copyWithProgress(it, out, total, onProgress) }

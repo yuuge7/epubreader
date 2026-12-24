@@ -24,9 +24,6 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE readingStatus = :status ORDER BY lastRead DESC")
     fun getBooksByStatus(status: String): Flow<List<BookEntity>>
 
-    @Query("SELECT * FROM books WHERE title LIKE '%' || :query || '%' OR author LIKE '%' || :query || '%'")
-    fun searchBooks(query: String): Flow<List<BookEntity>>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBook(book: BookEntity): Long
 
@@ -50,7 +47,7 @@ interface BookDao {
             positionLabel = COALESCE(:positionLabel, positionLabel),
             lastRead = :timestamp,
             readingStatus = CASE
-                WHEN readingStatus = 'FINISHED' AND :page >= :lastPageIndex THEN 'FINISHED'
+                WHEN readingStatus = 'FINISHED' AND :reachedPage >= :lastPageIndex THEN 'FINISHED'
                 ELSE 'READING'
             END
         WHERE id = :bookId
@@ -62,6 +59,8 @@ interface BookDao {
         scrollFraction: Float,
         progress: Float,
         positionLabel: String?,
+        /** The furthest page on screen: [page] is the first, and the last may be below it. */
+        reachedPage: Int,
         lastPageIndex: Int,
         timestamp: Long
     )
@@ -199,6 +198,10 @@ interface BookDao {
 
     @Query("SELECT * FROM books WHERE contentHash IS NULL AND sourceFormat IS NULL")
     suspend fun getBooksWithoutHash(): List<BookEntity>
+
+    /** Points a book at its file again, found or restored after having gone. */
+    @Query("UPDATE books SET filePath = :filePath, fileSize = :fileSize, contentHash = :hash WHERE id = :bookId")
+    suspend fun updateFile(bookId: Long, filePath: String, fileSize: Long, hash: String?)
 
     @Query("UPDATE books SET contentHash = :hash WHERE id = :bookId")
     suspend fun updateContentHash(bookId: Long, hash: String)

@@ -114,4 +114,10 @@ class ReaderStyleTest {
     fun `a chapter without a head still gets the policy`() {
         assertTrue(chapterDocument("<p>hi</p>", "p{}").contains(BOOK_SCRIPT_POLICY))
     }
+
+    @Test
+    fun `a page of the book cannot be framed inside another`() {
+        // The frame would carry the reader's bridge, and scripts of its own.
+        assertTrue(chapterDocument("<p>hi</p>", "p{}").contains("frame-src 'none'"))
+    }
 }

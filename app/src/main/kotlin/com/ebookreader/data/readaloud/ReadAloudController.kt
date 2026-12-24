@@ -13,9 +13,11 @@ import com.ebookreader.di.ApplicationScope
 import com.ebookreader.domain.model.SpeechSegmenter
 import com.ebookreader.domain.model.SpokenSentence
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,6 +80,10 @@ class ReadAloudController @Inject constructor(
     private var index = 0
     private var queuedUpTo = -1
     private var generation = 0
+    /** Sentences the engine failed on, one after another. */
+    private var failures = 0
+    /** Getting a book ready to be read; ended by [stop] and by starting another. */
+    private var starting: Job? = null
 
     private val audio = context.getSystemService(AudioManager::class.java)
     private val attributes = AudioAttributes.Builder()
@@ -99,18 +105,16 @@ class ReadAloudController @Inject constructor(
      * (what is at the top of the page), or from the chapter's start.
      */
     fun start(book: ReadAloudBook, chapter: Int, fromText: String?, rate: Float) {
-        scope.launch {
+        // Whatever was being read ends here, or its voice would go on under the new book's
+        // name until the first sentence of it is ready.
+        stop()
+        starting = scope.launch {
             if (!ensureEngine()) {
                 _state.update { ReadAloudState(error = "No text-to-speech voice is installed on this device") }
                 return@launch
             }
             this@ReadAloudController.book = book
-            book.language?.let { tag ->
-                val locale = Locale.forLanguageTag(tag)
-                if ((tts?.isLanguageAvailable(locale) ?: TextToSpeech.LANG_NOT_SUPPORTED) >= TextToSpeech.LANG_AVAILABLE) {
-                    tts?.language = locale
-                }
-            }
+            tts?.let { useVoiceFor(it, book.language) }
             tts?.setSpeechRate(rate)
             _state.update {
                 ReadAloudState(
@@ -125,15 +129,37 @@ class ReadAloudController @Inject constructor(
                 _state.update { it.copy(error = "There is no text to read from here") }
                 return@launch
             }
-            ContextCompat.startForegroundService(context, Intent(context, ReadAloudService::class.java))
+            try {
+                ContextCompat.startForegroundService(context, Intent(context, ReadAloudService::class.java))
+            } catch (e: IllegalStateException) {
+                // The app left the screen while the book was being made ready, and Android
+                // does not let it start speaking from there.
+                stop()
+                return@launch
+            }
             play()
+        }
+    }
+
+    /**
+     * The book's language when the engine speaks it, and otherwise the voice the reader has
+     * chosen in the system: the engine keeps the last book's language until told.
+     */
+    private fun useVoiceFor(engine: TextToSpeech, language: String?) {
+        val locale = language?.takeIf { it.isNotBlank() }?.let(Locale::forLanguageTag)
+        val spoken = locale != null && runCatching { engine.isLanguageAvailable(locale) }
+            .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED) >= TextToSpeech.LANG_AVAILABLE
+        runCatching {
+            if (spoken) engine.language = locale else engine.defaultVoice?.let { engine.voice = it }
         }
     }
 
     fun play() {
         val engine = tts ?: return
         if (book == null || sentences.isEmpty()) return
-        audio.requestAudioFocus(focusRequest)
+        // Refused during a call: it stays paused, to be started again from the controls.
+        if (audio.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_FAILED) return
+        failures = 0
         _state.update { it.copy(isPlaying = true) }
         speakFrom(engine, index)
     }
@@ -170,6 +196,8 @@ class ReadAloudController @Inject constructor(
     }
 
     fun stop() {
+        starting?.cancel()
+        starting = null
         generation++
         tts?.stop()
         audio.abandonAudioFocusRequest(focusRequest)
@@ -183,25 +211,27 @@ class ReadAloudController @Inject constructor(
     // ── Engine ───────────────────────────────────────────────────────────────
 
     private suspend fun ensureEngine(): Boolean {
-        engineReady?.let { return it.await() }
-        val ready = CompletableDeferred<Boolean>()
-        engineReady = ready
-        tts = TextToSpeech(context) { status -> ready.complete(status == TextToSpeech.SUCCESS) }.apply {
-            setAudioAttributes(attributes)
-            setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String) { scope.launch { onUtteranceStart(utteranceId) } }
-                override fun onDone(utteranceId: String) { scope.launch { onUtteranceDone(utteranceId) } }
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String) { scope.launch { onUtteranceDone(utteranceId) } }
-            })
+        val ready = engineReady ?: CompletableDeferred<Boolean>().also { ready ->
+            engineReady = ready
+            tts = TextToSpeech(context) { status -> ready.complete(status == TextToSpeech.SUCCESS) }.apply {
+                setAudioAttributes(attributes)
+                setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String) { scope.launch { onUtteranceStart(utteranceId) } }
+                    override fun onDone(utteranceId: String) { scope.launch { onUtteranceDone(utteranceId) } }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String) { scope.launch { onUtteranceFailed(utteranceId) } }
+                    override fun onError(utteranceId: String, errorCode: Int) { scope.launch { onUtteranceFailed(utteranceId) } }
+                })
+            }
         }
-        val ok = ready.await()
-        if (!ok) {
+        if (ready.await()) return true
+        // Tried again from the beginning next time: a voice may have been installed since.
+        if (engineReady === ready) {
             tts?.shutdown()
             tts = null
             engineReady = null
         }
-        return ok
+        return false
     }
 
     private fun speakFrom(engine: TextToSpeech, from: Int) {
@@ -209,15 +239,30 @@ class ReadAloudController @Inject constructor(
         engine.stop()
         queuedUpTo = -1
         index = from
-        enqueue(engine, from, TextToSpeech.QUEUE_FLUSH)
+        if (!enqueue(engine, from, TextToSpeech.QUEUE_FLUSH)) {
+            // The engine is gone (updated, or killed): the next start makes a new one.
+            engine.shutdown()
+            tts = null
+            engineReady = null
+            fail("The text-to-speech voice stopped. Start reading aloud again.")
+            return
+        }
         enqueue(engine, from + 1, TextToSpeech.QUEUE_ADD)
         publishSentence()
     }
 
-    private fun enqueue(engine: TextToSpeech, i: Int, mode: Int) {
-        val sentence = sentences.getOrNull(i) ?: return
-        engine.speak(sentence.text, mode, Bundle.EMPTY, "$generation:${_state.value.chapterIndex}:$i")
+    /** False when the engine would not take the sentence. */
+    private fun enqueue(engine: TextToSpeech, i: Int, mode: Int): Boolean {
+        val sentence = sentences.getOrNull(i) ?: return true
+        val id = "$generation:${_state.value.chapterIndex}:$i"
+        if (engine.speak(sentence.text, mode, Bundle.EMPTY, id) != TextToSpeech.SUCCESS) return false
         queuedUpTo = i
+        return true
+    }
+
+    private fun fail(message: String) {
+        stop()
+        _state.update { it.copy(error = message) }
     }
 
     private fun parse(id: String): Int? {
@@ -235,13 +280,32 @@ class ReadAloudController @Inject constructor(
 
     private suspend fun onUtteranceDone(id: String) {
         val i = parse(id) ?: return
-        if (i < sentences.lastIndex) return
-        // The chapter is done: on to the next, or the end of the book.
-        if (advanceChapter(+1)) {
-            tts?.let { speakFrom(it, 0) }
-        } else {
-            stop()
+        failures = 0
+        if (i >= sentences.lastIndex) nextChapter()
+    }
+
+    /**
+     * The engine could not speak a sentence. One is passed over; several in a row mean the
+     * voice does not work (its data is missing, say), and racing through the book in
+     * silence would only lose the reader's place.
+     */
+    private suspend fun onUtteranceFailed(id: String) {
+        val i = parse(id) ?: return
+        if (++failures >= MAX_FAILURES) {
+            fail("The text-to-speech voice could not read this book")
+            return
         }
+        if (i < sentences.lastIndex) tts?.let { speakFrom(it, i + 1) } else nextChapter()
+    }
+
+    /** The chapter is done: on to the next, or the end of the book. */
+    private suspend fun nextChapter() {
+        val run = generation
+        val moved = advanceChapter(+1)
+        // Paused, stopped or started elsewhere while the chapter was being read in: what
+        // the reader asked for since then stands.
+        if (run != generation) return
+        if (moved) tts?.let { speakFrom(it, 0) } else stop()
     }
 
     // ── Chapters ─────────────────────────────────────────────────────────────
@@ -251,8 +315,17 @@ class ReadAloudController @Inject constructor(
 
     private suspend fun loadChapter(chapter: Int) {
         val b = book ?: return
-        val text = b.chapterText(chapter)
-        show(b, chapter, text, SpeechSegmenter.split(text))
+        val text = textOf(b, chapter)
+        if (book === b) show(b, chapter, text, SpeechSegmenter.split(text))
+    }
+
+    /** A chapter that cannot be read has nothing to say, and is passed over. */
+    private suspend fun textOf(b: ReadAloudBook, chapter: Int): String = try {
+        b.chapterText(chapter)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        ""
     }
 
     /**
@@ -263,7 +336,9 @@ class ReadAloudController @Inject constructor(
         val b = book ?: return false
         var chapter = _state.value.chapterIndex + direction
         while (chapter in 0 until b.chapterCount) {
-            val text = b.chapterText(chapter)
+            val text = textOf(b, chapter)
+            // Stopped, or another book started, while this chapter was being read in.
+            if (book !== b) return false
             val split = SpeechSegmenter.split(text)
             if (split.isNotEmpty()) {
                 show(b, chapter, text, split)
@@ -295,5 +370,10 @@ class ReadAloudController @Inject constructor(
             probe.take(n).takeIf { it.length >= 3 }?.let { flat.indexOf(it) }?.takeIf { it >= 0 }
         } ?: return null
         return sentences.indexOfLast { it.start <= at }.takeIf { it >= 0 }
+    }
+
+    private companion object {
+        /** Failed sentences in a row before giving up. */
+        const val MAX_FAILURES = 3
     }
 }

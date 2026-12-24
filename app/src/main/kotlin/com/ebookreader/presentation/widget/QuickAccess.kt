@@ -53,12 +53,24 @@ internal fun reportBookShortcutUsed(context: Context, bookId: Long) {
 object BookShortcuts {
     private const val MAX = 3
 
+    /** Best effort: launchers and books being what they are, a failure leaves the old ones. */
     suspend fun refresh(context: Context, bookRepository: BookRepository) {
+        try {
+            update(context, bookRepository)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("BookShortcuts", "Could not update the shortcuts", e)
+        }
+    }
+
+    private suspend fun update(context: Context, bookRepository: BookRepository) {
         val books = bookRepository.getRecentlyRead(MAX)
         val shortcuts = books.mapIndexed { rank, book ->
             ShortcutInfoCompat.Builder(context, "book_${book.id}")
-                .setShortLabel(book.title.take(24))
-                .setLongLabel(book.title.take(40))
+                // A label may not be empty.
+                .setShortLabel(book.title.take(24).ifBlank { "Book" })
+                .setLongLabel(book.title.take(40).ifBlank { "Book" })
                 // A cover that will not decode gets the plain icon, not a crash.
                 .setIcon(runCatching { iconFor(book) }.getOrElse { plainIcon(book) })
                 .setIntent(openBookIntent(context, book.id))

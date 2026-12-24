@@ -4,6 +4,7 @@ import com.ebookreader.domain.model.EpubBook
 import com.ebookreader.domain.model.EpubChapter
 import com.ebookreader.domain.model.TocEntry
 import com.ebookreader.domain.model.flatten
+import com.ebookreader.domain.model.parseSeriesIndex
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayOutputStream
@@ -58,14 +59,15 @@ class EpubParser(private val cacheDir: File) {
         private fun readFile(path: String): String? {
             val file = File(extractedDir, path)
             if (!file.isFile) {
-                // The cache was cleared under an open book: unpack it again, once.
-                if (extractedDir.listFiles().isNullOrEmpty()) runCatching { reextract() }
+                // The cache was cleared under an open book, all of it or (when the system
+                // is short of space) only some files: unpacked again if anything is missing.
+                runCatching { reextract() }
                 if (!file.isFile) return null
             }
             // A chapter this size is not prose anyone wrote; reading it would take the app's
             // memory (an EPUB built to inflate does exactly this).
             if (file.length() > MAX_CHAPTER_BYTES) return OVERSIZED_CHAPTER
-            return file.readTextWithoutBom()
+            return decodeMarkup(file.readBytes())
         }
 
         /**
@@ -123,7 +125,7 @@ class EpubParser(private val cacheDir: File) {
             book = structure.book,
             extractedDir = extractDir,
             chapterPaths = structure.chapterPaths,
-            reextract = { extract(epubFile, extractDir) },
+            reextract = { extract(epubFile, extractDir, keepOld = true) },
         )
     }
 
@@ -131,13 +133,16 @@ class EpubParser(private val cacheDir: File) {
      * Unpacks into a folder of its own and moves it into place only once every file is
      * out, marked complete. A folder left half-written (the app killed mid-way) used to be
      * taken for the book from then on, its missing chapters shown as unavailable.
+     *
+     * With [keepOld] (the book is open) what is there stays until the new copy is ready: if
+     * that fails, for want of space say, the chapters still there can be read on.
      */
-    private fun extract(epubFile: File, extractDir: File) = synchronized(lockFor(extractDir)) {
+    private fun extract(epubFile: File, extractDir: File, keepOld: Boolean = false) = synchronized(lockFor(extractDir)) {
         // One unpack per book at a time: a second one (indexing and the reader opening the
         // book together) would delete the folder the first has just moved into place.
-        if (File(extractDir, EXTRACTED_MARKER).isFile) return@synchronized
+        if (isComplete(extractDir, epubFile)) return@synchronized
         // Unpacked by an older version (no marker), or never finished: start again.
-        if (extractDir.exists()) extractDir.deleteRecursively()
+        if (!keepOld) extractDir.deleteRecursively()
         val staging = File(extractDir.parentFile, "${extractDir.name}.part${System.nanoTime()}")
         try {
             staging.mkdirs()
@@ -148,7 +153,8 @@ class EpubParser(private val cacheDir: File) {
             var budget = minOf(MAX_UNPACKED_BYTES, (staging.usableSpace - FREE_SPACE_KEPT).coerceAtLeast(0L))
             ZipFile(epubFile).use { zip ->
                 zip.entries().asSequence().forEach { entry ->
-                    val out = File(staging, entry.name)
+                    // The same path the package's links resolve to: see [entryPath].
+                    val out = File(staging, entryPath(entry.name) ?: return@forEach)
                     // Zip Slip guard: an entry named "../../databases/x" must not be able
                     // to write outside the extraction directory.
                     if (!out.isInside(root)) return@forEach
@@ -161,15 +167,36 @@ class EpubParser(private val cacheDir: File) {
                     }
                 }
             }
-            File(staging, EXTRACTED_MARKER).writeText("")
+            File(staging, EXTRACTED_MARKER).writeText("${countFiles(staging)} ${epubFile.length()}")
+            if (keepOld) extractDir.deleteRecursively()
             // Another open of the same book may have finished first; its copy is as good.
-            if (!staging.renameTo(extractDir) && !File(extractDir, EXTRACTED_MARKER).isFile) {
+            if (!staging.renameTo(extractDir) && !isComplete(extractDir, epubFile)) {
                 throw java.io.IOException("Could not unpack the book")
             }
         } finally {
             if (staging.exists()) staging.deleteRecursively()
         }
     }
+
+    /**
+     * Whether [dir] holds all of [epubFile], unpacked. The marker says how many files that
+     * is and how big the book was: the system empties a cache file by file, oldest first,
+     * so a folder can lose chapters and keep its marker, and a book can be replaced by
+     * another under the same name.
+     */
+    private fun isComplete(dir: File, epubFile: File): Boolean {
+        val marker = File(dir, EXTRACTED_MARKER).takeIf { it.isFile } ?: return false
+        // A book whose own file is gone can still be read from what was unpacked, whatever
+        // is left of it: there is nothing to unpack it from again.
+        if (!epubFile.isFile) return true
+        val (files, size) = runCatching { marker.readText().split(' ').map { it.toLong() } }.getOrNull()
+            ?.takeIf { it.size == 2 } ?: return false
+        if (epubFile.length() != size) return false
+        return countFiles(dir) >= files
+    }
+
+    private fun countFiles(dir: File): Long =
+        dir.walkTopDown().count { it.isFile && it.name != EXTRACTED_MARKER }.toLong()
 
     // ── Package ──────────────────────────────────────────────────────────────
 
@@ -206,7 +233,7 @@ class EpubParser(private val cacheDir: File) {
     private fun structureOf(pkg: PackageDoc, files: BookFiles): Structure {
         val opf = pkg.opf
         val spineItems = opf.spine.mapNotNull { opf.manifest[it] }
-        val chapterPaths = spineItems.map { item -> item.path?.takeIf { files.exists(it) } }
+        val chapterPaths = spineItems.map { item -> item.path?.let(files::find) }
         val toc = readToc(pkg, files, chapterPaths)
         val titles = chapterTitles(chapterPaths.size, toc, opf.title)
         val chapters = spineItems.mapIndexed { i, item ->
@@ -238,13 +265,27 @@ class EpubParser(private val cacheDir: File) {
         null
     }.getOrNull()
 
+    /**
+     * The package document. Read strictly first; one that is not well-formed is read again
+     * by the forgiving parser, whose reading counts when it got as far as the spine.
+     */
     private fun parseOpf(content: String, opfDir: String): OpfData {
-        var title = "Unknown Title"; var author = "Unknown Author"; var language: String? = null
+        val (strict, complete) = readOpf(content, opfDir, relaxed = false)
+        if (complete) return strict
+        return readOpf(content, opfDir, relaxed = true).first.takeIf { it.spine.size > strict.spine.size } ?: strict
+    }
+
+    /** What could be read of the package document, and whether that was all of it. */
+    private fun readOpf(content: String, opfDir: String, relaxed: Boolean): Pair<OpfData, Boolean> {
+        var complete = true
+        var title: String? = null; var author: String? = null; var language: String? = null
         var description: String? = null
         val manifest = LinkedHashMap<String, ManifestItem>()
         val spine = mutableListOf<String>()
         var spineToc: String? = null
-        var coverMetaId: String? = null; var coverHref: String? = null
+        // The cover, by how much each says it is one: the EPUB 3 property, the EPUB 2
+        // <meta name="cover">, and last an image that is only called "cover".
+        var coverProperty: String? = null; var coverMeta: String? = null; var coverGuess: String? = null
         // Calibre's <meta name="calibre:series">, or EPUB 3's belongs-to-collection
         // refined by a group-position.
         var series: String? = null; var seriesIndex: Float? = null
@@ -252,40 +293,42 @@ class EpubParser(private val cacheDir: File) {
         val positions = mutableMapOf<String, Float>()
         var inMeta = false; var inManifest = false; var inSpine = false
         try {
-            val factory = XmlPullParserFactory.newInstance().also { it.isNamespaceAware = true }
-            val parser = factory.newPullParser(); parser.setInput(StringReader(content))
+            // Without namespaces: a prefix nobody declared (a stray "opf:" or "calibre:") is
+            // no reason to lose the manifest and the spine that follow it.
+            val parser = XmlPullParserFactory.newInstance().newPullParser()
+            if (relaxed) runCatching { parser.setFeature(RELAXED, true) }
+            parser.setInput(StringReader(content))
             var ev = parser.eventType
             while (ev != XmlPullParser.END_DOCUMENT) {
                 when (ev) {
-                    XmlPullParser.START_TAG -> when (parser.name?.lowercase()) {
+                    XmlPullParser.START_TAG -> when (parser.name?.substringAfter(':')?.lowercase()) {
                         "metadata" -> inMeta = true
                         "manifest" -> inManifest = true
                         "spine" -> {
                             inSpine = true
                             spineToc = parser.getAttributeValue(null, "toc")
                         }
-                        // Namespace-aware parsing reports the *local* name, so this sees
-                        // "title"/"creator". The prefixed forms are kept for the rare
-                        // OPF that declares no namespace.
-                        "title", "dc:title" ->
-                            if (inMeta) parser.elementText().trim().takeIf { it.isNotBlank() }?.let { title = it }
-                        "creator", "dc:creator" ->
-                            if (inMeta) parser.elementText().trim().takeIf { it.isNotBlank() }?.let { author = it }
-                        "language", "dc:language" ->
+                        // The first of each is the main one; a subtitle, a series title or
+                        // a translator listed after it must not take its place.
+                        "title" ->
+                            if (inMeta && title == null) title = parser.elementText().oneLine()
+                        "creator" ->
+                            if (inMeta && author == null) author = parser.elementText().oneLine()
+                        "language" ->
                             if (inMeta && language == null)
                                 language = parser.elementText().trim().takeIf { it.isNotBlank() }
-                        "description", "dc:description" ->
+                        "description" ->
                             if (inMeta && description == null)
                                 description = plainDescription(parser.elementText())
                         "meta" -> if (inMeta) {
                             val name = parser.getAttributeValue(null, "name")
                             val property = parser.getAttributeValue(null, "property")
                             when {
-                                name == "cover" -> coverMetaId = parser.getAttributeValue(null, "content")
+                                name == "cover" -> coverMeta = parser.getAttributeValue(null, "content")
                                 name == "calibre:series" ->
                                     series = parser.getAttributeValue(null, "content")?.trim()?.ifBlank { null }
                                 name == "calibre:series_index" ->
-                                    seriesIndex = parser.getAttributeValue(null, "content")?.toFloatOrNull()
+                                    seriesIndex = parser.getAttributeValue(null, "content")?.let(::parseSeriesIndex)
                                 property == "belongs-to-collection" -> {
                                     val id = parser.getAttributeValue(null, "id")
                                     val text = parser.elementText().trim()
@@ -293,7 +336,7 @@ class EpubParser(private val cacheDir: File) {
                                 }
                                 property == "group-position" -> {
                                     val refines = parser.getAttributeValue(null, "refines")?.removePrefix("#")
-                                    val value = parser.elementText().trim().toFloatOrNull()
+                                    val value = parseSeriesIndex(parser.elementText())
                                     if (refines != null && value != null) positions[refines] = value
                                 }
                             }
@@ -304,14 +347,16 @@ class EpubParser(private val cacheDir: File) {
                             val mediaType = parser.getAttributeValue(null, "media-type") ?: ""
                             val props = parser.getAttributeValue(null, "properties") ?: ""
                             manifest[id] = ManifestItem(id, href, normalizePath(opfDir, href), mediaType, props)
-                            if (props.split(' ').contains("cover-image") ||
-                                (coverHref == null && mediaType.startsWith("image/") && id.lowercase().contains("cover")))
-                                coverHref = href
+                            when {
+                                props.split(' ').contains("cover-image") -> if (coverProperty == null) coverProperty = href
+                                mediaType.startsWith("image/") && id.lowercase().contains("cover") ->
+                                    if (coverGuess == null) coverGuess = href
+                            }
                         }
                         "itemref" -> if (inSpine)
                             parser.getAttributeValue(null, "idref")?.takeIf { it.isNotBlank() }?.let { spine.add(it) }
                     }
-                    XmlPullParser.END_TAG -> when (parser.name?.lowercase()) {
+                    XmlPullParser.END_TAG -> when (parser.name?.substringAfter(':')?.lowercase()) {
                         "metadata" -> inMeta = false
                         "manifest" -> inManifest = false
                         "spine" -> inSpine = false
@@ -319,15 +364,21 @@ class EpubParser(private val cacheDir: File) {
                 }
                 ev = parser.next()
             }
-        } catch (_: Exception) {}
-        if (coverHref == null && coverMetaId != null) coverHref = manifest[coverMetaId]?.href
+        } catch (_: Exception) {
+            complete = false
+        }
+        // The meta names a manifest id; some books put the file's own address there. One that
+        // points at a page instead of a picture says nothing about the picture.
+        val declared = coverMeta?.let { named -> manifest[named] ?: manifest.values.firstOrNull { it.href == named } }
+            ?.takeIf { it.mediaType.isBlank() || it.mediaType.startsWith("image/") }?.href
+        val coverHref = coverProperty ?: declared ?: coverGuess
         if (seriesIndex == null) seriesIndex = collectionId?.let { positions[it] }
         return OpfData(
-            title = title, author = author, language = language, series = series,
+            title = title ?: "Unknown Title", author = author ?: "Unknown Author", language = language, series = series,
             seriesIndex = seriesIndex, description = description, manifest = manifest,
             spine = spine, spineToc = spineToc,
             coverPath = coverHref?.let { normalizePath(opfDir, it) },
-        )
+        ) to complete
     }
 
     // ── Table of contents ────────────────────────────────────────────────────
@@ -358,7 +409,7 @@ class EpubParser(private val cacheDir: File) {
 
         fun resolve(entries: List<RawEntry>): List<TocEntry> = entries.flatMap { e ->
             val children = resolve(e.children)
-            val index = e.path?.let { indexByPath[it] }
+            val index = e.path?.let { indexByPath[it] ?: indexByPath[decodeHref(it)] }
             when {
                 index != null -> listOf(
                     TocEntry(e.title.ifBlank { "Section" }, index, e.fragment?.ifBlank { null }, children)
@@ -402,7 +453,7 @@ class EpubParser(private val cacheDir: File) {
                             } else if (inToc) when (name) {
                                 "li" -> {
                                     val node = Node()
-                                    (items.lastOrNull() ?: root).children += node
+                                    (items.getOrNull(minOf(items.size, MAX_TOC_DEPTH) - 1) ?: root).children += node
                                     items.addLast(node)
                                 }
                                 "a", "span" -> items.lastOrNull()?.let { node ->
@@ -457,7 +508,7 @@ class EpubParser(private val cacheDir: File) {
                     XmlPullParser.START_TAG -> when (parser.name.substringAfter(':').lowercase()) {
                         "navpoint" -> {
                             val point = Point()
-                            (points.lastOrNull() ?: root).children += point
+                            (points.getOrNull(minOf(points.size, MAX_TOC_DEPTH) - 1) ?: root).children += point
                             points.addLast(point)
                         }
                         "navlabel" -> inLabel = points.lastOrNull()?.hasLabel == false
@@ -539,7 +590,7 @@ class EpubParser(private val cacheDir: File) {
             // No package document, or a spine with nothing in it to read: not a book the
             // reader can show, however it is named. It used to import and open blank.
             if (pkg.rawOpf.isBlank()) return null
-            if (opf.spine.none { id -> opf.manifest[id]?.path?.let(files::exists) == true }) return null
+            if (opf.spine.none { id -> opf.manifest[id]?.path?.let(files::find) != null }) return null
             // A book that says it unpacks past what the reader will unpack cannot be opened;
             // refused here, at import, rather than failing on every open. (The sizes come
             // from the file; extract() enforces the same limits on what is really written.)
@@ -635,14 +686,16 @@ class EpubParser(private val cacheDir: File) {
     private interface BookFiles {
         fun bytes(path: String): ByteArray?
         fun exists(path: String): Boolean
-        fun text(path: String): String? = bytes(path)?.toString(Charsets.UTF_8)?.removePrefix(BOM)
+        /** The file a link to [path] means, as it is stored: see [entryPath]. */
+        fun find(path: String): String? = path.takeIf(::exists) ?: decodeHref(path).takeIf(::exists)
+        fun text(path: String): String? = find(path)?.let(::bytes)?.let(::decodeMarkup)
         fun absolutePath(path: String): String?
     }
 
     private class ZipFiles(private val zip: ZipFile) : BookFiles {
         private val entries = zip.entries().asSequence()
             .filterNot { it.isDirectory }
-            .mapNotNull { entry -> normalizePath("", entry.name)?.let { it to entry } }
+            .mapNotNull { entry -> entryPath(entry.name)?.let { it to entry } }
             .toMap()
 
         override fun bytes(path: String) = entries[path]?.let { e ->
@@ -702,6 +755,12 @@ class EpubParser(private val cacheDir: File) {
             }
         }
 
+        /**
+         * Contents entries nested deeper than this are listed at this depth. No real book
+         * comes near it, and the lists are walked recursively: a file with thousands of
+         * levels would otherwise end the app with a stack overflow.
+         */
+        const val MAX_TOC_DEPTH = 24
         const val NCX_MEDIA_TYPE = "application/x-dtbncx+xml"
         /** Written last into an unpacked book: the folder is complete. */
         const val EXTRACTED_MARKER = ".ebookreader-complete"
@@ -717,7 +776,44 @@ class EpubParser(private val cacheDir: File) {
  */
 private val BOM = Char(0xFEFF).toString()
 
-private fun File.readTextWithoutBom(): String = readText().removePrefix(BOM)
+private const val RELAXED = "http://xmlpull.org/v1/doc/features.html#relaxed"
+
+/** The encoding an XML declaration or an HTML meta tag names. */
+private val DeclaredCharset = Regex("""(?:encoding|charset)\s*=\s*["']?\s*([A-Za-z0-9._:-]+)""", RegexOption.IGNORE_CASE)
+
+/**
+ * The text of an XML or HTML file. UTF-8 nearly always; UTF-16 is known by its byte-order
+ * mark or by the zero bytes around its first "<", and an older encoding by what the file
+ * declares. The declaration only counts when the bytes are not valid UTF-8: files that
+ * were converted and still name their old encoding are far more common.
+ */
+internal fun decodeMarkup(bytes: ByteArray): String {
+    fun at(i: Int) = if (i < bytes.size) bytes[i].toInt() and 0xFF else -1
+    val utf16 = when {
+        at(0) == 0xFF && at(1) == 0xFE -> Charsets.UTF_16LE
+        at(0) == 0xFE && at(1) == 0xFF -> Charsets.UTF_16BE
+        at(0) == '<'.code && at(1) == 0 -> Charsets.UTF_16LE
+        at(0) == 0 && at(1) == '<'.code -> Charsets.UTF_16BE
+        else -> null
+    }
+    if (utf16 != null) return bytes.toString(utf16).removePrefix(BOM)
+    try {
+        return Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString().removePrefix(BOM)
+    } catch (_: java.nio.charset.CharacterCodingException) {
+        // Not UTF-8: see what the file says it is.
+    }
+    val declared = DeclaredCharset.find(bytes.decodeToString(0, minOf(bytes.size, 1024)))?.groupValues?.get(1)
+    val charset = when (declared?.lowercase()) {
+        null, "utf-8", "utf8", "utf-16" -> Charsets.UTF_8
+        // As browsers do: what calls itself Latin-1 is Windows-1252, with its quotes and dashes.
+        "iso-8859-1", "latin1", "latin-1", "us-ascii", "ascii" -> runCatching { charset("windows-1252") }.getOrDefault(Charsets.ISO_8859_1)
+        else -> runCatching { charset(declared) }.getOrDefault(Charsets.UTF_8)
+    }
+    return bytes.toString(charset).removePrefix(BOM)
+}
+
+/** Text of a metadata element on one line; null when there is none. */
+private fun String.oneLine(): String? = replace(Regex("""\s+"""), " ").trim().ifEmpty { null }
 
 /** Whether this path, once ".." and links are resolved, lies inside [root] (canonical). */
 private fun File.isInside(root: File): Boolean = canonicalFile.toPath().startsWith(root.toPath())
@@ -725,7 +821,7 @@ private fun File.isInside(root: File): Boolean = canonicalFile.toPath().startsWi
 /** A pull parser that lets HTML entities such as &nbsp; through instead of failing. */
 private fun relaxedParser(content: String): XmlPullParser {
     val parser = XmlPullParserFactory.newInstance().newPullParser()
-    runCatching { parser.setFeature("http://xmlpull.org/v1/doc/features.html#relaxed", true) }
+    runCatching { parser.setFeature(RELAXED, true) }
     parser.setInput(StringReader(content))
     return parser
 }
@@ -748,7 +844,8 @@ private fun XmlPullParser.elementText(): String {
             XmlPullParser.START_TAG -> depth++
             XmlPullParser.END_TAG -> depth--
             XmlPullParser.TEXT -> out.append(text)
-            XmlPullParser.END_DOCUMENT -> return out.toString()
+            // Never closed: that is the rest of the file, not the element's text.
+            XmlPullParser.END_DOCUMENT -> return ""
         }
     }
     return out.toString()
@@ -764,11 +861,22 @@ internal fun plainDescription(raw: String): String? {
  * [href] (relative to [baseDir], both inside the book) as a clean path: percent-escapes
  * decoded, "." and ".." resolved. Null when it climbs out of the book.
  */
-internal fun normalizePath(baseDir: String, href: String): String? {
-    val decoded = decodeHref(href.substringBefore('#').substringBefore('?')).replace('\\', '/')
-    val start = if (decoded.startsWith("/")) emptyList() else baseDir.split('/').filter { it.isNotEmpty() }
+internal fun normalizePath(baseDir: String, href: String): String? =
+    resolvePath(baseDir, decodeHref(href.substringBefore('#').substringBefore('?')))
+
+/**
+ * The path a zip entry is kept under, in the package and when unpacked. An entry's name is
+ * a file name and not a link, so "#" and "?" are part of it; but some tools write it as a
+ * link all the same, with "%20" for a space, or with backslashes. The two must agree: a
+ * chapter was found in the zip under one name and unpacked under another, and went missing.
+ */
+internal fun entryPath(name: String): String? = resolvePath("", decodeHref(name))
+
+private fun resolvePath(baseDir: String, path: String): String? {
+    val clean = path.replace('\\', '/')
+    val start = if (clean.startsWith("/")) emptyList() else baseDir.split('/').filter { it.isNotEmpty() }
     val parts = ArrayList(start)
-    for (segment in decoded.split('/')) {
+    for (segment in clean.split('/')) {
         when (segment) {
             "", "." -> Unit
             ".." -> if (parts.isEmpty()) return null else parts.removeAt(parts.lastIndex)
@@ -808,7 +916,9 @@ private val VoidElements = setOf(
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
     "param", "source", "track", "wbr",
 )
-private val SelfClosingTag = Regex("""<([A-Za-z][\w:.-]*)(\s[^<>]*?)?\s*/>""")
+// The attributes run up to the next bracket and give back only the "/": trying every length
+// of them against trailing spaces took quadratic time on a tag padded with blanks.
+private val SelfClosingTag = Regex("""<([A-Za-z][\w:.-]*)(\s[^<>]*)?/>""")
 
 /**
  * Chapters are XHTML but are shown as HTML, and the HTML parser ignores the "/" in
@@ -820,7 +930,7 @@ internal fun expandSelfClosingTags(html: String): String =
     SelfClosingTag.replace(html) { m ->
         val name = m.groupValues[1]
         if (name.lowercase() in VoidElements) m.value
-        else "<$name${m.groupValues[2]}></$name>"
+        else "<$name${m.groupValues[2].trimEnd()}></$name>"
     }
 
 /**

@@ -17,6 +17,7 @@ import com.ebookreader.BuildConfig
 import com.ebookreader.data.convert.ComicArchives
 import com.ebookreader.data.epub.ChapterLayoutMigrator
 import com.ebookreader.data.epub.EpubParser
+import com.ebookreader.data.library.capFileName
 import com.ebookreader.data.library.hex
 import com.ebookreader.data.local.dao.BookDao
 import com.ebookreader.data.local.dao.BookmarkDao
@@ -30,6 +31,7 @@ import com.ebookreader.di.ApplicationScope
 import com.ebookreader.domain.model.ChapterLayout
 import com.ebookreader.domain.model.StatsImportMode
 import com.ebookreader.domain.model.bookMatchKey
+import com.ebookreader.domain.model.withBooksRenamed
 import com.ebookreader.domain.repository.BookTextSearch
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -145,7 +147,7 @@ class LibraryBackupManager @Inject constructor(
                         .put("contentHash", b.contentHash)
                         .put("totalPages", b.totalPages)
                         .put("series", b.series)
-                        .put("seriesIndex", b.seriesIndex?.toDouble())
+                        .put("seriesIndex", b.seriesIndex?.takeIf { it.isFinite() }?.toDouble())
                         .put("description", b.description)
                         .put("readingSettings", b.readingSettings)
                         .put("dateAdded", b.dateAdded)
@@ -168,7 +170,7 @@ class LibraryBackupManager @Inject constructor(
                         .put("chapterTitle", m.chapterTitle)
                         .put("note", m.note)
                         .put("dateCreated", m.dateCreated)
-                        .put("scrollFraction", m.scrollFraction.toDouble())
+                        .put("scrollFraction", (m.scrollFraction.takeIf { it.isFinite() } ?: 0f).toDouble())
                         .put("textOffset", m.textOffset)
                         .put("excerpt", m.excerpt)
                 )
@@ -205,12 +207,19 @@ class LibraryBackupManager @Inject constructor(
     private suspend fun restore(zip: ZipInputStream, onProgress: (Float) -> Unit): Outcome {
         val written = ArrayList<File>()
         val inserted = ArrayList<Long>()
+        val revived = ArrayList<BookEntity>()
         try {
-            return restoreInto(zip, onProgress, written, inserted)
+            return restoreInto(zip, onProgress, written, inserted, revived)
         } catch (e: Throwable) {
             withContext(NonCancellable) {
                 inserted.forEach { id ->
                     runCatching { bookDao.getBookById(id)?.let { bookDao.deleteBook(it) } }
+                }
+                revived.forEach { b ->
+                    runCatching {
+                        bookDao.updateFile(b.id, b.filePath, b.fileSize, b.contentHash)
+                        bookDao.updateCover(b.id, b.coverPath)
+                    }
                 }
                 written.forEach { it.delete() }
             }
@@ -223,6 +232,7 @@ class LibraryBackupManager @Inject constructor(
         onProgress: (Float) -> Unit,
         written: MutableList<File>,
         inserted: MutableList<Long>,
+        revived: MutableList<BookEntity>,
     ): Outcome {
         var skipped = 0
         var library: JSONObject? = null
@@ -236,10 +246,13 @@ class LibraryBackupManager @Inject constructor(
 
         val existing = bookDao.getAllBooksOnce()
         val byHash = existing.filter { it.contentHash != null }.associateBy { it.contentHash!! }
-        val byKey = existing.associateBy { bookMatchKey(it.title, it.author) }
+        val byKey = existing.associateBy { bookMatchKey(it.title, it.author) to it.format }
+        val takenPaths = existing.mapTo(HashSet()) { it.filePath }
+        /** Backup index -> a book here whose file has gone: the backup's takes its place. */
+        val fileless = HashMap<Int, BookEntity>()
 
-        fun localMatch(b: JSONObject): BookEntity? =
-            b.optStringOrNull("contentHash")?.let(byHash::get) ?: byKey[bookMatchKey(b.optString("title"), b.optString("author"))]
+        fun localMatch(b: JSONObject): BookEntity? = b.optStringOrNull("contentHash")?.let(byHash::get)
+            ?: byKey[bookMatchKey(b.optString("title"), b.optString("author")) to b.optString("format", "EPUB")]
 
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -253,15 +266,37 @@ class LibraryBackupManager @Inject constructor(
                     library = root
                     books = root.optJSONArray("books").objects()
                     books.forEachIndexed { i, b ->
-                        localMatch(b)?.let { localIds[i] = it.id; matched++ }
+                        localMatch(b)?.let {
+                            localIds[i] = it.id
+                            matched++
+                            if (!File(it.filePath).isFile) fileless[i] = it
+                        }
                     }
                 }
                 name == STATS_ENTRY -> stats = zip.readBytes().decodeToString()
                 name.startsWith("books/") -> {
                     val index = name.removePrefix("books/").substringBefore('/').toIntOrNull()
                     val meta = index?.let { books.getOrNull(it) }
-                    if (index != null && meta != null && index !in localIds) {
-                        val id = insertBook(meta, zip, name.substringAfterLast('/'), written)
+                    val without = index?.let(fileless::remove)
+                    if (meta != null && without != null) {
+                        // Damaged in the backup too: the book stays as it was, without a file.
+                        copyBook(zip, name.substringAfterLast('/'), without.format, takenPaths, written)?.let { (file, hash) ->
+                            revived += without
+                            // Another copy of it in the backup must not take its place again.
+                            fileless.values.removeAll { it.id == without.id }
+                            bookDao.updateFile(
+                                without.id, file.absolutePath, file.length(),
+                                without.contentHash ?: meta.optStringOrNull("contentHash") ?: hash,
+                            )
+                            runCatching { epubParser.clearCache(without.filePath) }
+                            // Its places here, before the backup's bookmarks join them: those
+                            // are in the current numbering and must not be moved again.
+                            layouts.ensureCurrent(without.id)
+                            if (without.coverPath?.let { File(it).isFile } != true) added += index
+                            matched--
+                        }
+                    } else if (index != null && meta != null && index !in localIds) {
+                        val id = insertBook(meta, zip, name.substringAfterLast('/'), takenPaths, written)
                         if (id == null) skipped++
                         else {
                             inserted += id
@@ -274,7 +309,7 @@ class LibraryBackupManager @Inject constructor(
                 name.startsWith("covers/") -> {
                     val index = name.removePrefix("covers/").substringBefore('.').toIntOrNull()
                     val bookId = index?.let { localIds[it] }
-                    // A book that was already here keeps its own cover.
+                    // A book that was already here keeps its own cover, if it has one.
                     if (bookId != null && index in added) {
                         val dest = File(coversDir(), "restored_${bookId}_${System.currentTimeMillis()}.${coverExtension(name)}")
                         written += dest
@@ -288,9 +323,20 @@ class LibraryBackupManager @Inject constructor(
         val root = library ?: throw InvalidBackupException("This file is not an EBook Reader library backup.")
         skipped += books.withIndex().count { (i, b) -> b.optBoolean("fileMissing") && i !in localIds }
 
+        val names = HashMap<Pair<String, String?>, Pair<String, String>?>()
+        books.forEachIndexed { i, b ->
+            // Matched by its file, and named otherwise here: its history goes by the name
+            // it has here, or it would be taken for that of a book not in the library.
+            val here = localIds[i]?.let { bookDao.getBookById(it) } ?: return@forEachIndexed
+            val key = bookMatchKey(b.optString("title"), b.optString("author"))
+            if (key == bookMatchKey(here.title, here.author)) return@forEachIndexed
+            names[key to b.optString("format", "EPUB")] = here.title to here.author
+            names[key to null] = here.title to here.author
+        }
         // Decoded before anything else is written, so a damaged history is reported rather
         // than quietly giving "0 sittings" as if there were none.
         val history = stats?.let { runCatching { StatsBackupCodec.decode(it, allowEmpty = true) }.getOrNull() }
+            ?.withBooksRenamed { title, author, format -> names[bookMatchKey(title, author) to format] }
         val bookmarksAdded = restoreBookmarks(root, localIds)
         restoreCollections(root, localIds)
         root.optJSONObject("settings")?.let { restoreSettings(it) }
@@ -300,16 +346,53 @@ class LibraryBackupManager @Inject constructor(
             statsBackupManager.import(it, StatsImportMode.MERGE, restoreProgress = true).sessionsImported
         } ?: 0
         appScope.launch { textSearch.indexPending() }
-        return Outcome(added.size, matched, bookmarksAdded, sessions, skipped, historyUnreadable = stats != null && history == null)
+        return Outcome(inserted.size + revived.size, matched, bookmarksAdded, sessions, skipped, historyUnreadable = stats != null && history == null)
+    }
+
+    /** Copies a book file out of the backup and adds it to the library; its id, or null. */
+    private suspend fun insertBook(
+        meta: JSONObject,
+        zip: ZipInputStream,
+        fileName: String,
+        takenPaths: Set<String>,
+        written: MutableList<File>,
+    ): Long? {
+        val format = meta.optString("format", "EPUB")
+        val (dest, hash) = copyBook(zip, fileName, format, takenPaths, written) ?: return null
+        val entity = BookEntity(
+            title = meta.optString("title"),
+            author = meta.optString("author"),
+            filePath = dest.absolutePath,
+            format = format,
+            totalPages = meta.optInt("totalPages", 0),
+            fileSize = dest.length(),
+            series = meta.optStringOrNull("series"),
+            seriesIndex = if (meta.isNull("seriesIndex")) null else meta.optDouble("seriesIndex").toFloat().takeIf { it.isFinite() },
+            sourceFormat = meta.optStringOrNull("sourceFormat"),
+            description = meta.optStringOrNull("description"),
+            readingSettings = meta.optStringOrNull("readingSettings"),
+            dateAdded = meta.optLong("dateAdded", Date().time),
+            finishedAt = if (meta.isNull("finishedAt")) null else meta.optLong("finishedAt"),
+            chapterLayout = meta.optInt("chapterLayout", ChapterLayout.CURRENT),
+            // The hash of the file as first imported: for a converted book that is the
+            // original (a .mobi, say), which a later import of it is matched against.
+            contentHash = meta.optStringOrNull("contentHash") ?: hash,
+        )
+        return bookDao.insertBook(entity)
     }
 
     /**
-     * Copies a book file out of the backup and adds it to the library; returns its id, or
-     * null when the file is not one the readers can open (it is not added: import would
-     * have turned it away too).
+     * Copies a book file out of the backup; the file and its hash, or null when it is not
+     * one the readers can open (import would have turned it away too).
      */
-    private suspend fun insertBook(meta: JSONObject, zip: ZipInputStream, fileName: String, written: MutableList<File>): Long? {
-        val dest = uniqueFile(File(context.filesDir, "books").also { it.mkdirs() }, fileName)
+    private fun copyBook(
+        zip: ZipInputStream,
+        fileName: String,
+        format: String,
+        takenPaths: Set<String>,
+        written: MutableList<File>,
+    ): Pair<File, String>? {
+        val dest = uniqueFile(File(context.filesDir, "books").also { it.mkdirs() }, fileName, takenPaths)
         written += dest
         val digest = MessageDigest.getInstance("SHA-256")
         dest.outputStream().use { out ->
@@ -321,31 +404,11 @@ class LibraryBackupManager @Inject constructor(
                 digest.update(buffer, 0, read)
             }
         }
-        val format = meta.optString("format", "EPUB")
         if (!isReadableBook(dest, format)) {
             dest.delete()
             return null
         }
-        val entity = BookEntity(
-            title = meta.optString("title"),
-            author = meta.optString("author"),
-            filePath = dest.absolutePath,
-            format = format,
-            totalPages = meta.optInt("totalPages", 0),
-            fileSize = dest.length(),
-            series = meta.optStringOrNull("series"),
-            seriesIndex = if (meta.isNull("seriesIndex")) null else meta.optDouble("seriesIndex").toFloat(),
-            sourceFormat = meta.optStringOrNull("sourceFormat"),
-            description = meta.optStringOrNull("description"),
-            readingSettings = meta.optStringOrNull("readingSettings"),
-            dateAdded = meta.optLong("dateAdded", Date().time),
-            finishedAt = if (meta.isNull("finishedAt")) null else meta.optLong("finishedAt"),
-            chapterLayout = meta.optInt("chapterLayout", ChapterLayout.CURRENT),
-            // The hash of the file as first imported: for a converted book that is the
-            // original (a .mobi, say), which a later import of it is matched against.
-            contentHash = meta.optStringOrNull("contentHash") ?: digest.hex(),
-        )
-        return bookDao.insertBook(entity)
+        return dest to digest.hex()
     }
 
     private suspend fun restoreBookmarks(root: JSONObject, localIds: Map<Int, Long>): Int {
@@ -355,7 +418,7 @@ class LibraryBackupManager @Inject constructor(
             val bookId = localIds[m.optInt("book", -1)] ?: return@forEach
             val page = m.optInt("page")
             val offset = m.optInt("textOffset", -1)
-            val fraction = m.optDouble("scrollFraction", 0.0).toFloat()
+            val fraction = m.optDouble("scrollFraction", 0.0).toFloat().takeIf { it.isFinite() } ?: 0f
             if (!have.add(Triple(bookId, page, offset to fraction))) return@forEach
             bookmarkDao.insertBookmark(
                 BookmarkEntity(
@@ -444,17 +507,18 @@ class LibraryBackupManager @Inject constructor(
 
     private fun coversDir() = File(context.filesDir, "covers").also { it.mkdirs() }
 
-    private fun uniqueFile(dir: File, name: String): File {
-        val clean = name.replace(Regex("""[/\\]"""), "_").ifBlank { "book" }
-        var candidate = File(dir, clean)
-        var n = 2
-        while (candidate.exists()) {
-            val base = clean.substringBeforeLast('.', clean)
-            val ext = clean.substringAfterLast('.', "")
-            candidate = File(dir, if (ext.isEmpty()) "$base ($n)" else "$base ($n).$ext")
+    /** A new empty file in [dir]. Not one of [taken], kept by books whose own files have gone. */
+    private fun uniqueFile(dir: File, name: String, taken: Set<String>): File {
+        val clean = capFileName(name.replace(Regex("""[/\\]"""), "_").ifBlank { "book" })
+        val base = clean.substringBeforeLast('.', clean)
+        val ext = clean.substringAfterLast('.', "")
+        var n = 1
+        while (true) {
+            val candidate = File(dir, if (n == 1) clean else if (ext.isEmpty()) "$base ($n)" else "$base ($n).$ext")
+            // Making it claims the name, against a book being imported at the same time.
+            if (candidate.absolutePath !in taken && candidate.createNewFile()) return candidate
             n++
         }
-        return candidate
     }
 
     private fun ZipOutputStream.putJson(name: String, json: JSONObject) {

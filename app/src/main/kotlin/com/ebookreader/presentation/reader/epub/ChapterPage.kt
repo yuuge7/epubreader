@@ -299,7 +299,7 @@ private fun ChapterPageView(
                         // refused, so a chapter cannot reach the network.
                         "http", "https" ->
                             if (request.isForMainFrame && request.url.host == ReaderOrigin.HOST && request.url.path == pagePath) chapterResponse(page)
-                            else assets.shouldInterceptRequest(request.url) ?: refused()
+                            else (assets.shouldInterceptRequest(request.url) ?: refused()).withBookPolicy()
                         // file: and content: are switched off in the settings below.
                         else -> null
                     }
@@ -471,6 +471,14 @@ private fun chapterResponse(page: ByteArray) = WebResourceResponse(
     mapOf("Content-Security-Policy" to BOOK_CONTENT_POLICY, "Cache-Control" to "no-store"),
     ByteArrayInputStream(page),
 )
+
+/**
+ * The policy on every other file of the book too: whatever way the WebView might come to
+ * show one as a document, it is no more trusted than the chapter.
+ */
+private fun WebResourceResponse.withBookPolicy(): WebResourceResponse = apply {
+    responseHeaders = responseHeaders.orEmpty() + ("Content-Security-Policy" to BOOK_CONTENT_POLICY)
+}
 
 private fun refused() = WebResourceResponse(
     "text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0))

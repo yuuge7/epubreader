@@ -2,6 +2,7 @@ package com.ebookreader.data.library
 
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
@@ -56,4 +57,33 @@ internal fun File.sha256(): String {
         }
     }
     return digest.hex()
+}
+
+/**
+ * All of the stream, refused past [limit]: what a zip entry unpacks to is anything its
+ * author likes, whatever the archive itself weighs.
+ */
+internal fun InputStream.readAtMost(limit: Long): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    while (true) {
+        val read = read(buffer)
+        if (read < 0) return out.toByteArray()
+        if (out.size() + read > limit) throw IllegalArgumentException("This file unpacks to more than ${limit shr 20} MB")
+        out.write(buffer, 0, read)
+    }
+}
+
+/**
+ * [name] in at most [maxBytes] of UTF-8, its extension kept. A file name may take 255
+ * bytes, which is 85 Chinese or 127 Cyrillic letters: titles get there.
+ */
+internal fun capFileName(name: String, maxBytes: Int = 200): String {
+    if (name.toByteArray().size <= maxBytes) return name
+    val ext = name.substringAfterLast('.', "").takeIf { it.length in 1..10 }?.let { ".$it" }.orEmpty()
+    var end = name.length - ext.length
+    val room = maxBytes - ext.toByteArray().size
+    while (end > 0 && name.substring(0, end).toByteArray().size > room) end--
+    if (end > 0 && name[end - 1].isHighSurrogate()) end--
+    return name.substring(0, end).trimEnd() + ext
 }

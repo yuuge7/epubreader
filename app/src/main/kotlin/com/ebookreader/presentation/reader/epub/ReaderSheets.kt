@@ -145,11 +145,12 @@ internal fun BookSearchSheet(
     onDismiss: () -> Unit,
 ) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
     BinderySheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
+        // Inside the sheet, whose content comes into being after the sheet itself does.
+        LaunchedEffect(Unit) { focus.requestFocus() }
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             OutlinedTextField(
                 value = search.query,
@@ -306,13 +307,13 @@ internal fun HighlightSheet(
 
 @Composable
 internal fun NoteDialog(highlight: Highlight, onSave: (String) -> Unit, onDismiss: () -> Unit) {
-    var note by remember(highlight.id) { mutableStateOf(highlight.note) }
+    var note by rememberSaveable(highlight.id) { mutableStateOf(highlight.note) }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Note") },
         text = {
+            LaunchedEffect(Unit) { focus.requestFocus() }
             Column {
                 Text(
                     "“${highlight.text}”",

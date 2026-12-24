@@ -117,6 +117,8 @@ internal fun readerCss(style: PageStyle): String {
             append("{font-family:inherit!important;}\n")
         }
         append(".$READER_ALIGN_CLASS{text-align:$align!important;}\n")
+        // Frames are refused (see the page's policy); what is left of one is an error page.
+        append("iframe,frame{display:none!important;}\n")
         append("img{max-width:100%!important;height:auto;}svg{max-width:100%;}\n")
         append("::selection{background-color:${c.selection};}\n")
         if (c.dark) {
@@ -199,10 +201,13 @@ internal fun chapterDocument(html: String, css: String): String =
  * covers fetch, XMLHttpRequest, WebSocket and EventSource, which the request interceptor
  * does not see (WebSockets never reach it). The reader's own script is not affected; it is
  * run by the app, not loaded by the page.
+ *
+ * No frames either: a frame holds a document of its own, with a policy of its own, and the
+ * page bridge is there in every frame of a WebView.
  */
 private const val BOOK_META_POLICY =
     "script-src 'none'; object-src 'none'; form-action 'none'; connect-src 'none'; " +
-        "worker-src 'none'; base-uri 'none'"
+        "worker-src 'none'; frame-src 'none'; base-uri 'none'"
 
 /** The policy sent as the page's header; frame-ancestors only counts there. */
 internal const val BOOK_CONTENT_POLICY = "$BOOK_META_POLICY; frame-ancestors 'none'"

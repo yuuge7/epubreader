@@ -49,15 +49,8 @@ class DataOperations @Inject constructor(
         appScope.launch { _state.update { it.copy(storage = storage.measure()) } }
     }
 
-    fun clearCache() {
-        if (!begin()) return
-        appScope.launch {
-            val freed = storage.clearCache()
-            _state.update {
-                it.copy(busy = false, progress = null, message = "Cleared " + Formatter.formatShortFileSize(context, freed))
-            }
-            measure()
-        }
+    fun clearCache() = run(null) {
+        "Cleared " + Formatter.formatShortFileSize(context, storage.clearCache())
     }
 
     fun backUp(target: Uri, includeBooks: Boolean) = run("Backup saved") {

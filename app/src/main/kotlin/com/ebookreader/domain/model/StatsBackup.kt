@@ -58,8 +58,50 @@ data class SessionSnapshot(
     /** When the sitting began. Format 1 files have no such field; see the decoder. */
     val startedAt: Long,
     /** When the sitting ended. */
-    val timestamp: Long
+    val timestamp: Long,
+    /** Tells an EPUB from a PDF of the same book; null when it is not known. */
+    val bookFormat: String? = null,
 )
+
+/** Every mention of a book in the backup under the name [rename] gives it; null keeps it. */
+fun StatsBackup.withBooksRenamed(
+    rename: (title: String, author: String, format: String?) -> Pair<String, String>?,
+): StatsBackup = copy(
+    books = books.map { b ->
+        rename(b.title, b.author, b.format)?.let { (title, author) -> b.copy(title = title, author = author) } ?: b
+    },
+    sessions = sessions.map { s ->
+        rename(s.bookTitle, s.bookAuthor, s.bookFormat)
+            ?.let { (title, author) -> s.copy(bookTitle = title, bookAuthor = author) } ?: s
+    },
+    highlights = highlights.map { h ->
+        // Only an EPUB has highlights.
+        rename(h.bookTitle, h.bookAuthor, "EPUB")
+            ?.let { (title, author) -> h.copy(bookTitle = title, bookAuthor = author) } ?: h
+    },
+)
+
+/**
+ * This backup, plus what [other] says about books it does not have, so a phone without a
+ * book does not wipe its place, its highlights and its author for the others.
+ */
+fun StatsBackup.withOthersFrom(other: StatsBackup): StatsBackup {
+    fun key(b: BookStatsSnapshot) = bookMatchKey(b.title, b.author) to b.format
+    val here = books.mapTo(HashSet(), ::key)
+    val highlighted = books.filter { it.format == "EPUB" }.mapTo(HashSet()) { bookMatchKey(it.title, it.author) }
+    // The history outlives a book, but does not know its author: only the file does.
+    val theirs = other.sessions.filter { it.bookAuthor.isNotBlank() }
+        .associateBy { it.bookTitle.trim().lowercase() to it.startedAt }
+    return copy(
+        books = books + other.books.filter { key(it) !in here },
+        sessions = sessions.map { s ->
+            if (s.bookAuthor.isNotBlank()) s
+            else theirs[s.bookTitle.trim().lowercase() to s.startedAt]
+                ?.let { s.copy(bookAuthor = it.bookAuthor, bookFormat = it.bookFormat) } ?: s
+        },
+        highlights = highlights + other.highlights.filter { bookMatchKey(it.bookTitle, it.bookAuthor) !in highlighted },
+    )
+}
 
 /** How an imported backup is applied on top of what is already on the device. */
 enum class StatsImportMode {

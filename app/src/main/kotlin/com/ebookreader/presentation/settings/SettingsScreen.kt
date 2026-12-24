@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +30,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ebookreader.BuildConfig
 import com.ebookreader.data.backup.LibraryBackupManager
 import com.ebookreader.domain.model.*
+import com.ebookreader.presentation.reader.epub.formatRate
 import com.ebookreader.presentation.common.Bindery
 import com.ebookreader.presentation.common.ReadingThemePicker
 import com.ebookreader.presentation.common.label
@@ -201,7 +203,7 @@ private fun ReadingSettings(settings: AppSettings, onEdit: ((AppSettings) -> App
     }
     SettingsItem(
         "Read-aloud speed",
-        String.format(Locale.ROOT, "%.2g×", settings.readAloudRate),
+        formatRate(settings.readAloudRate),
         Icons.Default.RecordVoiceOver,
     ) {
         var rate by remember(settings.readAloudRate) { mutableFloatStateOf(settings.readAloudRate) }
@@ -284,8 +286,8 @@ private fun LibrarySettings(settings: AppSettings, onEdit: ((AppSettings) -> App
 private fun DataSettings(settings: AppSettings, snackbar: SnackbarHostState, viewModel: DataViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     com.ebookreader.presentation.common.ShowMessage(state.message, snackbar, viewModel::consumeMessage)
-    var includeBooks by remember { mutableStateOf(true) }
-    var confirmRestore by remember { mutableStateOf<android.net.Uri?>(null) }
+    var includeBooks by rememberSaveable { mutableStateOf(true) }
+    var confirmRestore by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
     val exportPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument(LibraryBackupManager.MIME_TYPE)
     ) { uri -> uri?.let { viewModel.backUp(it, includeBooks) } }
@@ -312,7 +314,7 @@ private fun DataSettings(settings: AppSettings, snackbar: SnackbarHostState, vie
                 exportPicker.launch("library-backup-$stamp.zip")
             }, enabled = !state.busy) { Text("Back up") }
             OutlinedButton(
-                onClick = { importPicker.launch(arrayOf(LibraryBackupManager.MIME_TYPE, "application/octet-stream")) },
+                onClick = { importPicker.launch(arrayOf(LibraryBackupManager.MIME_TYPE, "application/x-zip-compressed", "application/octet-stream")) },
                 enabled = !state.busy,
             ) { Text("Restore") }
         }

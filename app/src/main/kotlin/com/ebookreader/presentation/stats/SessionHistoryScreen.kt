@@ -240,16 +240,18 @@ private fun EmptyHistory() {
 private fun rememberDayLabel(dayStart: Long): String {
     val format = remember { SimpleDateFormat("EEEE d MMMM yyyy", Locale.getDefault()) }
     return remember(dayStart) {
-        val today = Calendar.getInstance().apply {
+        val midnight = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-        val dayMs = 24L * 60 * 60 * 1000
+        }
+        val today = midnight.timeInMillis
+        // By the calendar: the day the clocks change is not 24 hours long.
+        val yesterday = midnight.apply { add(Calendar.DATE, -1) }.timeInMillis
         when (dayStart) {
             today -> "Today"
-            today - dayMs -> "Yesterday"
+            yesterday -> "Yesterday"
             else -> format.format(Date(dayStart))
         }
     }

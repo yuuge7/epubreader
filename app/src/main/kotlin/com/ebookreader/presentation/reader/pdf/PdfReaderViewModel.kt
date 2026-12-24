@@ -8,13 +8,12 @@ import com.ebookreader.domain.model.Bookmark
 import com.ebookreader.domain.model.ReadingStatus
 import com.ebookreader.domain.model.pageProgress
 import com.ebookreader.domain.repository.BookRepository
+import com.ebookreader.presentation.reader.OrderedWrites
 import com.ebookreader.presentation.reader.ReadingTimeRecorder
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.*
@@ -26,7 +25,6 @@ data class PdfReaderUiState(
     val isLoading: Boolean = true,
     val error: String? = null,
     val bookmarks: List<Bookmark> = emptyList(),
-    val isCurrentPageBookmarked: Boolean = false,
     val isFinished: Boolean = false,
     val showControls: Boolean = true,
     val showBookmarkDialog: Boolean = false,
@@ -59,6 +57,8 @@ class PdfReaderViewModel @Inject constructor(
     val uiState: StateFlow<PdfReaderUiState> = _uiState.asStateFlow()
 
     private val readingTime = ReadingTimeRecorder(bookRepository, appScope)
+    private val writes = OrderedWrites(appScope)
+    private var loading: Job? = null
 
     private var bookId: Long = -1L
     private var currentPage: Int = 0
@@ -83,10 +83,10 @@ class PdfReaderViewModel @Inject constructor(
     private var scrollFraction: Float = 0f
 
     fun loadBook(id: Long) {
-        if (bookId == id && _uiState.value.book != null) return
+        if (bookId == id && (_uiState.value.book != null || loading?.isActive == true)) return
         bookId = id
         readingTime.bookId = id
-        viewModelScope.launch {
+        loading = viewModelScope.launch {
             val book = bookRepository.getBookById(id) ?: run {
                 _uiState.update { it.copy(error = "Book not found", isLoading = false) }
                 return@launch
@@ -121,7 +121,7 @@ class PdfReaderViewModel @Inject constructor(
                 )
             }
             readingTime.bookOpened()
-            loadBookmarks()
+            bookRepository.getBookmarksForBook(id).collect { list -> _uiState.update { it.copy(bookmarks = list) } }
         }
     }
 
@@ -193,11 +193,9 @@ class PdfReaderViewModel @Inject constructor(
         if (!userInteracted && page != pageToRestore) return
         currentPage = page
         val (savePage, fraction) = savedPlace(page)
-        val write = writeProgress(savePage, page, totalPages, fraction)
-        viewModelScope.launch {
-            write.join()
-            checkPageBookmarked(page)
-        }
+        writeProgress(savePage, page, totalPages, fraction)
+        // Going back into a finished book is reading it again, and is saved as such.
+        if (userInteracted && page < totalPages - 1) _uiState.update { it.copy(isFinished = false) }
         if (totalPages > 0 && page >= totalPages - 1 && !_uiState.value.isFinished) {
             markAsFinished(jumpToEnd = false)
         }
@@ -252,52 +250,31 @@ class PdfReaderViewModel @Inject constructor(
     fun setBookmarkNote(note: String) = _uiState.update { it.copy(bookmarkNote = note) }
 
     fun addBookmark(currentPage: Int) {
-        viewModelScope.launch {
-            bookRepository.addBookmark(
-                Bookmark(bookId = bookId, page = currentPage, note = _uiState.value.bookmarkNote)
-            )
-            _uiState.update { it.copy(showBookmarkDialog = false, isCurrentPageBookmarked = true) }
-            loadBookmarks()
-        }
+        val note = _uiState.value.bookmarkNote.trim()
+        _uiState.update { it.copy(showBookmarkDialog = false) }
+        appScope.launch { bookRepository.addBookmark(Bookmark(bookId = bookId, page = currentPage, note = note)) }
     }
 
+    /** Takes the ribbon off [page]: every bookmark on it, however many there are. */
     fun removeBookmarkFromPage(page: Int) {
-        viewModelScope.launch {
-            bookRepository.getBookmarkByPage(bookId, page)?.let {
-                bookRepository.deleteBookmark(it)
-                _uiState.update { s -> s.copy(isCurrentPageBookmarked = false) }
-                loadBookmarks()
-            }
-        }
+        val here = _uiState.value.bookmarks.filter { it.page == page }
+        appScope.launch { here.forEach { bookRepository.deleteBookmark(it) } }
     }
 
     fun deleteBookmark(bookmark: Bookmark) {
-        viewModelScope.launch {
-            bookRepository.deleteBookmark(bookmark)
-            loadBookmarks()
-        }
+        appScope.launch { bookRepository.deleteBookmark(bookmark) }
     }
 
     fun markAsFinished(jumpToEnd: Boolean = true) {
         val total = currentTotalPages.coerceAtLeast(1)
-        appScope.launch { bookRepository.markBookFinished(bookId, total) }
+        // Asked for by the reader, so the restore must neither fight the jump nor be waited for.
+        if (jumpToEnd) onUserInteraction()
+        writes.launch { bookRepository.markBookFinished(bookId, total) }
         _uiState.update { it.copy(isFinished = true) }
         if (jumpToEnd) _uiState.update { it.copy(jumpToPage = total - 1) }
     }
 
     fun clearJumpRequest() = _uiState.update { it.copy(jumpToPage = null) }
-
-    private suspend fun loadBookmarks() {
-        bookRepository.getBookmarksForBook(bookId).first().let { bookmarks ->
-            _uiState.update { it.copy(bookmarks = bookmarks) }
-        }
-    }
-
-    private suspend fun checkPageBookmarked(page: Int) {
-        _uiState.update {
-            it.copy(isCurrentPageBookmarked = bookRepository.isPageBookmarked(bookId, page))
-        }
-    }
 
     // ── Session time ─────────────────────────────────────────────────────────
 
@@ -318,25 +295,17 @@ class PdfReaderViewModel @Inject constructor(
         writeProgress(savePage, page, total, fraction)
     }
 
-    private val saveOrder = Mutex()
-    private var saveSeq = 0L
-    private var writtenSeq = 0L
-
-    /**
-     * Saves the place on appScope (it must land when the screen closes too), numbered so
-     * that of two writes launched together the older can never land last.
-     */
-    private fun writeProgress(savePage: Int, page: Int, total: Int, fraction: Float): Job {
-        val seq = ++saveSeq
-        return appScope.launch {
-            saveOrder.withLock {
-                if (seq < writtenSeq) return@withLock
-                writtenSeq = seq
-                bookRepository.updateReadingProgress(
-                    bookId, savePage, total, scrollFraction = fraction,
-                    progress = pageProgress(page, total), positionLabel = pageLabel(page, total)
-                )
-            }
+    /** Saves the place on appScope: it must land when the screen closes too. */
+    private fun writeProgress(savePage: Int, page: Int, total: Int, fraction: Float) {
+        // A finished book opened and not touched is still finished, though the page it opens
+        // at may be the one before the last, with the last showing below it.
+        val reached = if (!userInteracted && _uiState.value.isFinished) maxOf(page, total - 1) else page
+        writes.launch {
+            bookRepository.updateReadingProgress(
+                bookId, savePage, total, scrollFraction = fraction,
+                progress = pageProgress(reached, total), positionLabel = pageLabel(page, total),
+                reachedPage = reached,
+            )
         }
     }
 

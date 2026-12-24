@@ -93,4 +93,43 @@ class ChapterMarkupTest {
     fun `an unclosed head falls back to its top`() {
         assertEquals("<head>\n<style>x</style><p>hi</p>", insertAtEndOfHead("<head><p>hi</p>", "<style>x</style>"))
     }
+
+    @Test
+    fun `named references give the characters browsers show`() {
+        val names = mapOf(
+            "nbsp" to 160, "Agrave" to 0xC0, "ETH" to 0xD0, "times" to 0xD7, "szlig" to 0xDF, "agrave" to 0xE0,
+            "eacute" to 0xE9, "eth" to 0xF0, "divide" to 0xF7, "yuml" to 0xFF, "Omega" to 0x3A9, "sigmaf" to 0x3C2,
+            "omega" to 0x3C9, "hellip" to 0x2026, "scaron" to 0x161, "abreve" to 0x103,
+        )
+        names.forEach { (name, code) ->
+            assertEquals(name, "x" + Char(code) + "y", visibleText("<p>x&$name;y</p>").replace(' ', Char(160)).trim())
+        }
+        // Not one of them: shown as it is written.
+        assertEquals("a&nosuch;b", visibleText("<p>a&nosuch;b</p>").trim())
+        // Numbers 128 to 159 mean what they meant on Windows.
+        assertEquals("" + Char(0x2019), visibleText("<p>&#146;</p>").trim())
+    }
+
+    @Test
+    fun `a character outside the basic plane counts as the page counts it`() {
+        assertEquals(2, visibleTextLength("<p>&#x1F600;</p>"))
+    }
+
+    @Test
+    fun `a less-than sign that opens no tag is text`() {
+        assertEquals("1 < 2 and 3", visibleText("<p>1 < 2 and 3</p>").trim())
+    }
+
+    @Test
+    fun `an empty script does not hide the rest`() {
+        assertEquals("text", visibleText("""<body><script src="a.js"/><p>text</p></body>""").trim())
+    }
+
+    @Test(timeout = 5_000)
+    fun `markup built to be slow is not`() {
+        visibleText("<p>" + "&".repeat(400_000))
+        visibleText("<".repeat(400_000))
+        expandSelfClosingTags("<a " + "b ".repeat(200_000))
+        expandSelfClosingTags("<a ".repeat(200_000))
+    }
 }

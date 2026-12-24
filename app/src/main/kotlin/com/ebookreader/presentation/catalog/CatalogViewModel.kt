@@ -170,7 +170,10 @@ class CatalogViewModel @Inject constructor(
             }
             saveStack(_uiState.value.pages)
             // The search address can take one more request to find; the page shows first.
-            client.searchTemplate(feed)?.let { template -> updatePage(id) { it.copy(searchTemplate = template) } }
+            // Its own job: opening a book's page meanwhile must not leave this one without.
+            viewModelScope.launch {
+                client.searchTemplate(feed)?.let { template -> updatePage(id) { it.copy(searchTemplate = template) } }
+            }
         }
     }
 
@@ -189,7 +192,10 @@ class CatalogViewModel @Inject constructor(
                 }
                 updatePage(page.id) { p ->
                     val seen = p.entries.mapTo(HashSet()) { it.id }
-                    p.copy(entries = p.entries + feed.entries.distinctBy { it.id }.filter { it.id !in seen }, next = feed.next)
+                    val fresh = feed.entries.distinctBy { it.id }.filter { it.id !in seen }
+                    // A page with nothing new on it is the end: some catalogues answer past
+                    // their last page with the same one again, for ever.
+                    p.copy(entries = p.entries + fresh, next = feed.next.takeIf { fresh.isNotEmpty() })
                 }
             } finally {
                 // Also when the load is cancelled by opening another page: coming Back must

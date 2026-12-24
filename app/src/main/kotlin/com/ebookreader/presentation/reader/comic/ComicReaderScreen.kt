@@ -256,7 +256,12 @@ private fun ComicPage(
     onZoomChanged: (Boolean) -> Unit,
     onTap: (fraction: Float) -> Unit,
 ) {
-    val file by produceState<File?>(null, index) { value = viewModel.pageFile(index) }
+    /** The page is damaged, or is not a picture this device can draw. */
+    var unreadable by remember(index) { mutableStateOf(false) }
+    val file by produceState<File?>(null, index) {
+        value = viewModel.pageFile(index)
+        if (value == null) unreadable = true
+    }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -315,7 +320,14 @@ private fun ComicPage(
         contentAlignment = Alignment.Center,
     ) {
         val current = file
-        if (current == null) {
+        if (unreadable) {
+            Text(
+                "Page ${index + 1} could not be shown",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(24.dp),
+            )
+        } else if (current == null) {
             CircularProgressIndicator(Modifier.size(32.dp))
         } else {
             val density = LocalDensity.current
@@ -328,6 +340,7 @@ private fun ComicPage(
                     ImageRequest.Builder(context).data(current).size(widthPx, heightPx).precision(Precision.INEXACT).build()
                 },
                 contentDescription = "Page ${index + 1}",
+                onError = { unreadable = true },
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()

@@ -53,7 +53,7 @@ class SessionHistoryViewModel @Inject constructor(
         combine(
             bookRepository.getAllReadingSessions(),
             selectedBookId
-        ) { sessions, bookId ->
+        ) { sessions, chosen ->
             // The filter list always describes the whole history, otherwise picking a book
             // would leave you with no way back to the others.
             val books = sessions
@@ -61,6 +61,9 @@ class SessionHistoryViewModel @Inject constructor(
                 .map { BookFilterOption(it.bookId, it.bookTitle) }
                 .sortedBy { it.title.lowercase() }
 
+            // A choice kept from before may name a book the history no longer has (it was
+            // replaced by an import), which would show nothing and offer no way out.
+            val bookId = chosen?.takeIf { id -> books.any { it.bookId == id } }
             val shown = if (bookId == null) sessions else sessions.filter { it.bookId == bookId }
 
             val days = shown

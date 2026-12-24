@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import com.ebookreader.MainActivity
 import com.ebookreader.R
 import com.ebookreader.data.local.dao.ReadingSessionDao
@@ -27,6 +28,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -41,14 +43,26 @@ class ReadingReminders @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val sessionDao: ReadingSessionDao,
 ) {
-    fun schedule(goals: ReadingGoals) {
+    private val prefs = context.getSharedPreferences("reading_reminders", Context.MODE_PRIVATE)
+
+    /** Today's reminder has had its turn, whether or not there was anything to say. */
+    fun markHandled() = prefs.edit { putString(KEY_HANDLED, LocalDate.now().toString()) }
+
+    /**
+     * @param clockChanged a reminder that is due but has not come yet is kept for today:
+     *   setting the alarm anew would otherwise put it off to tomorrow.
+     */
+    fun schedule(goals: ReadingGoals, clockChanged: Boolean = false) {
         val alarms = context.getSystemService(AlarmManager::class.java) ?: return
         val pending = alarmIntent()
         alarms.cancel(pending)
         if (!goals.reminder) return
         val time = LocalTime.of(goals.reminderAt / 60, goals.reminderAt % 60)
         var next = LocalDateTime.of(LocalDate.now(), time)
-        if (!next.isAfter(LocalDateTime.now())) next = next.plusDays(1)
+        val now = LocalDateTime.now()
+        val stillDue = clockChanged && !next.isAfter(now) && now.isBefore(next.plus(WINDOW_MS, ChronoUnit.MILLIS)) &&
+            prefs.getString(KEY_HANDLED, null) != now.toLocalDate().toString()
+        if (!next.isAfter(now) && !stillDue) next = next.plusDays(1)
         val at = next.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         alarms.setWindow(AlarmManager.RTC_WAKEUP, at, WINDOW_MS, pending)
     }
@@ -102,13 +116,14 @@ class ReadingReminders @Inject constructor(
     companion object {
         const val ACTION_REMIND = "com.ebookreader.action.READING_REMINDER"
         private const val CHANNEL = "reading_reminders"
+        private const val KEY_HANDLED = "handled_on"
         private const val NOTIFICATION_ID = 0x7EAD
         /** How late the reminder may come. */
         private const val WINDOW_MS = 15 * 60 * 1000L
     }
 }
 
-/** The alarm going off, and the device starting up, which clears every alarm. */
+/** The alarm going off, the device starting up, which clears every alarm, and the clock changing. */
 @AndroidEntryPoint
 class ReminderReceiver : BroadcastReceiver() {
     @Inject lateinit var reminders: ReadingReminders
@@ -121,10 +136,14 @@ class ReminderReceiver : BroadcastReceiver() {
             try {
                 val goals = settings.getSettings().first().goals
                 when (intent.action) {
+                    // The alarm is set for an instant; "20:00" is another one after the clock
+                    // or the time zone changes.
+                    Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED -> reminders.schedule(goals, clockChanged = true)
                     Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> reminders.schedule(goals)
                     ReadingReminders.ACTION_REMIND -> {
                         // Tomorrow's alarm is set even when today's reminder fails: each one
                         // sets the next, so one failure would end them for good.
+                        reminders.markHandled()
                         runCatching { reminders.remindIfDue(goals) }
                         reminders.schedule(goals)
                     }

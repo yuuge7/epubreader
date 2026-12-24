@@ -9,9 +9,10 @@ import androidx.documentfile.provider.DocumentFile
 import com.ebookreader.data.backup.StatsBackupCodec
 import com.ebookreader.data.backup.StatsBackupManager
 import com.ebookreader.di.ApplicationScope
+import com.ebookreader.domain.model.SessionSnapshot
 import com.ebookreader.domain.model.StatsBackup
 import com.ebookreader.domain.model.StatsImportMode
-import com.ebookreader.domain.model.bookMatchKey
+import com.ebookreader.domain.model.withOthersFrom
 import com.ebookreader.domain.repository.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -95,10 +96,13 @@ class FolderSync @Inject constructor(
                 // A write cut short leaves its complete copy beside the file: that one is
                 // what the last sync meant to write.
                 val pending = tree?.findFile(PENDING_NAME)
-                val remote = pending?.let { runCatching { readSyncFile(it) }.getOrNull() }
-                    ?: readSyncFile(file)
-                val imported = remote?.let { backupManager.import(it, StatsImportMode.MERGE, restoreProgress = true) }
-                val merged = withOthers(backupManager.export(), remote)
+                val unfinished = pending?.let { runCatching { readSyncFile(it) }.getOrNull() }
+                val remote = if (unfinished == null) readSyncFile(file)
+                else runCatching { readSyncFile(file) }.getOrNull()
+                // Both, when both can be read: another device may have written since.
+                val sources = listOfNotNull(remote, unfinished).sortedByDescending { it.exportedAt }
+                val imported = sources.map { backupManager.import(it, StatsImportMode.MERGE, restoreProgress = true) }
+                val merged = sources.fold(backupManager.export()) { all, source -> all.withOthersFrom(source) }
                 if (remote == null || !sameContent(merged, remote) || pending != null) {
                     val bytes = StatsBackupCodec.encode(merged).toByteArray()
                     // The whole new file goes beside the old one first, so a write that is
@@ -113,7 +117,7 @@ class FolderSync @Inject constructor(
                 val now = System.currentTimeMillis()
                 prefs.edit { putLong(KEY_LAST_SYNC, now) }
                 _lastSyncAt.value = now
-                Result.Synced(imported?.sessionsImported ?: 0, imported?.highlightsImported ?: 0)
+                Result.Synced(imported.sumOf { it.sessionsImported }, imported.sumOf { it.highlightsImported })
             } catch (e: StatsBackupCodec.InvalidBackupException) {
                 Result.Failed("The sync file in that folder is damaged: ${e.message}")
             } catch (e: Exception) {
@@ -133,24 +137,17 @@ class FolderSync @Inject constructor(
         return file
     }
 
-    /**
-     * This device's export, plus what [remote] says about books this device does not have,
-     * so a phone without a book does not wipe its place and highlights for the others.
-     */
-    private fun withOthers(local: StatsBackup, remote: StatsBackup?): StatsBackup {
-        if (remote == null) return local
-        val here = local.books.mapTo(HashSet()) { bookMatchKey(it.title, it.author) }
-        return local.copy(
-            books = local.books + remote.books.filter { bookMatchKey(it.title, it.author) !in here },
-            highlights = local.highlights + remote.highlights.filter { bookMatchKey(it.bookTitle, it.bookAuthor) !in here },
-        )
-    }
-
     /** Whether writing [merged] would change nothing that [remote] holds; order aside. */
     private fun sameContent(merged: StatsBackup, remote: StatsBackup): Boolean =
         merged.books.toSet() == remote.books.toSet() &&
-            merged.sessions.toSet() == remote.sessions.toSet() &&
+            merged.sessions.withoutFormats() == remote.sessions.withoutFormats() &&
             merged.highlights.toSet() == remote.highlights.toSet()
+
+    /**
+     * A device with the EPUB and one with the PDF of a book would each put its own format on
+     * the same sittings, and write the file again at every sync, for ever.
+     */
+    private fun List<SessionSnapshot>.withoutFormats() = mapTo(HashSet()) { it.copy(bookFormat = null) }
 
     private fun readSyncFile(doc: DocumentFile): StatsBackup? =
         context.contentResolver.openInputStream(doc.uri)

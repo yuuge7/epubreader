@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,7 +44,7 @@ fun StatsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showBackupMenu by remember { mutableStateOf(false) }
-    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingImportUri by rememberSaveable { mutableStateOf<Uri?>(null) }
 
     val exportPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(StatsBackupCodec.MIME_TYPE)
@@ -279,8 +280,8 @@ private fun ImportOptionsDialog(
     onDismiss: () -> Unit,
     onConfirm: (StatsImportMode, Boolean) -> Unit
 ) {
-    var mode by remember { mutableStateOf(StatsImportMode.MERGE) }
-    var restoreProgress by remember { mutableStateOf(true) }
+    var mode by rememberSaveable { mutableStateOf(StatsImportMode.MERGE) }
+    var restoreProgress by rememberSaveable { mutableStateOf(true) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

@@ -17,8 +17,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 import javax.inject.Inject
@@ -96,6 +99,10 @@ class BookImporter @Inject constructor(
         data class Imported(override val book: Book) : Result {
             override val message get() = "Added “${book.title}”"
         }
+        /** The file of a book whose own had gone; its place, marks and history were kept. */
+        data class Restored(override val book: Book) : Result {
+            override val message get() = "“${book.title}” has its file again"
+        }
         data class AlreadyImported(override val book: Book) : Result {
             override val message get() = "Already in your library"
         }
@@ -104,6 +111,9 @@ class BookImporter @Inject constructor(
         }
         data class Failed(override val message: String) : Result
     }
+
+    /** One at a time from the point where names are taken and doubles looked for. */
+    private val placing = Mutex()
 
     private val booksDir: File get() = File(context.filesDir, "books").also { it.mkdirs() }
 
@@ -171,7 +181,7 @@ class BookImporter @Inject constructor(
         files.forEachIndexed { i, file ->
             onProgress(i, files.size, 0f)
             when (import(file.uri) { p -> onProgress(i, files.size, p) }) {
-                is Result.Imported -> imported++
+                is Result.Imported, is Result.Restored -> imported++
                 is Result.AlreadyImported -> already++
                 else -> failed++
             }
@@ -181,7 +191,12 @@ class BookImporter @Inject constructor(
 
     /** Imports a file already on the device, a catalogue download for example. */
     suspend fun import(file: File, fileName: String, kind: SourceKind): Result = withContext(Dispatchers.IO) {
-        file.inputStream().use { importStream(it, fileName, kind, file.length(), {}) }
+        val input = try {
+            file.inputStream()
+        } catch (e: IOException) {
+            return@withContext Result.Failed("Could not read $fileName")
+        }
+        input.use { importStream(it, fileName, kind, file.length(), {}) }
     }
 
     private suspend fun importStream(
@@ -192,71 +207,113 @@ class BookImporter @Inject constructor(
         onProgress: (Float) -> Unit,
     ): Result {
         val fileName = rawName.replace(Regex("""[/\\]"""), "_")
-        val direct = kind == SourceKind.EPUB || kind == SourceKind.PDF || kind == SourceKind.CBZ
-        val finalName = if (direct) fileName else converters.outputName(fileName, kind)
-        // A file that comes as it is can be told from another of the same name by its size.
-        val dest = uniqueDestination(finalName, expectedSize = if (direct) totalBytes else -1L)
-        bookRepository.getBookByFilePath(dest.absolutePath)?.let { return Result.AlreadyImported(it) }
-
-        val staging = if (direct) dest else File(context.cacheDir, "import_${System.nanoTime()}_$fileName")
+        // A name of its own: two imports can begin within the same tick of the clock.
+        val staging = try {
+            File.createTempFile("import_", null, context.cacheDir)
+        } catch (e: IOException) {
+            return Result.Failed("There is no room to import $fileName")
+        }
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             copyWithProgress(input, staging, totalBytes, onProgress, digest)
-            // The same file under another name, or from another folder, is the same book.
             val hash = digest.hex()
-            bookRepository.getBookByContentHash(hash)?.let { existing ->
-                dest.delete()
-                return Result.AlreadyImported(existing)
-            }
-            val found = if (direct) describe(dest, kind) else converters.convert(kind, staging, fileName, dest)
-            val baseName = fileName.substringBeforeLast(".")
-            // A file without a title or author of its own may still say them in its name.
-            val fromName = FileNameMetadata.parse(fileName)
-            // Converters fall back to the file name for a book without a title; a book that
-            // comes as it is says its title itself, even when the file is named after it.
-            val ownTitle = found.title?.takeIf {
-                it.isNotBlank() && (direct || (it != baseName && it != FileNameMetadata.stem(fileName)))
-            }
-            val ownAuthor = found.author?.takeIf {
-                it.isNotBlank() && !it.equals("Unknown Author", ignoreCase = true) && !it.equals("Unknown", ignoreCase = true)
-            }
-            val nameSeries = fromName?.series?.takeIf { ownTitle == null && found.series == null }
-            val book = Book(
-                title = ownTitle ?: fromName?.title ?: baseName,
-                author = ownAuthor ?: fromName?.author ?: "Unknown Author",
-                filePath = found.file.absolutePath,
-                format = found.format,
-                coverPath = found.coverPath,
-                totalPages = found.totalPages,
-                fileSize = found.file.length(),
-                series = found.series ?: nameSeries,
-                seriesIndex = found.seriesIndex ?: fromName?.seriesIndex?.takeIf { nameSeries != null },
-                sourceFormat = if (direct) null else kind.label,
-                // Empty rather than null: looked for, and there was none.
-                description = found.description.orEmpty(),
-                contentHash = hash,
-                chapterLayout = ChapterLayout.CURRENT,
-            )
-            val id = bookRepository.insertBook(book)
-            if (book.format == BookFormat.EPUB) appScope.launch { textSearch.indexBook(id) }
-            return Result.Imported(book.copy(id = id))
+            return placing.withLock { place(staging, hash, fileName, kind) }
         } catch (e: CancellationException) {
-            dest.delete()
             throw e
         } catch (e: Exception) {
-            dest.delete()
             return Result.Failed(e.message ?: "Could not import $fileName")
         } catch (e: OutOfMemoryError) {
             // A file built to blow up when unpacked (or simply too big) fails this import,
             // not the app.
-            dest.delete()
             return Result.Failed("$fileName is too large to open")
         } catch (e: StackOverflowError) {
-            dest.delete()
             return Result.Failed("$fileName is nested too deeply to read")
         } finally {
-            if (staging != dest) staging.delete()
+            staging.delete()
         }
+    }
+
+    /** Gives the copied file its place in the library: a new book, or one that is there already. */
+    private suspend fun place(staging: File, hash: String, fileName: String, kind: SourceKind): Result {
+        val direct = kind == SourceKind.EPUB || kind == SourceKind.PDF || kind == SourceKind.CBZ
+        // Only the stored file's name is cut short: the title may have to come from the whole.
+        val storedName = capFileName(fileName)
+        val finalName = if (direct) storedName else converters.outputName(storedName, kind)
+        // The same file under another name, or from another folder, is the same book. Books
+        // from before hashes were kept are told by their name, and then by what is in them.
+        val known = bookRepository.getBookByContentHash(hash)
+            ?: bookRepository.getBookByFilePath(File(booksDir, finalName).absolutePath)
+                ?.takeIf { it.contentHash == null && it.sourceFormat == (if (direct) null else kind.label) }
+                ?.takeIf { b ->
+                    val file = File(b.filePath)
+                    // With its file gone, a book kept as it came is still known by its size:
+                    // another book of the same name must not take its place.
+                    if (!file.isFile) !direct || b.fileSize <= 0L || b.fileSize == staging.length()
+                    else direct && file.length() == staging.length() && file.sha256() == hash
+                }
+        if (known != null && File(known.filePath).isFile) return Result.AlreadyImported(known)
+
+        val dest = freeDestination(finalName)
+        var placed = false
+        try {
+            val found = if (direct) {
+                if (!staging.renameTo(dest)) staging.copyTo(dest, overwrite = true)
+                describe(dest, kind)
+            } else converters.convert(kind, staging, fileName, dest)
+            val result = if (known != null) giveBack(known, found, hash) else add(found, hash, fileName, kind, direct)
+            placed = true
+            return result
+        } finally {
+            if (!placed) dest.delete()
+        }
+    }
+
+    /**
+     * A book whose file had gone gets it back. Everything else about it stays as it was:
+     * removing it to import it anew would take the place, bookmarks and highlights with it.
+     */
+    private suspend fun giveBack(book: Book, found: ConvertedBook, hash: String): Result {
+        bookRepository.updateFile(book.id, found.file.absolutePath, found.file.length(), hash)
+        runCatching { epubParser.clearCache(book.filePath) }
+        val hasCover = book.coverPath?.let { File(it).isFile } == true
+        if (!hasCover) bookRepository.updateCover(book.id, found.coverPath)
+        else if (found.coverPath != book.coverPath) found.coverPath?.let { File(it).delete() }
+        if (book.format == BookFormat.EPUB) appScope.launch { textSearch.indexBook(book.id) }
+        return Result.Restored(bookRepository.getBookById(book.id) ?: book)
+    }
+
+    private suspend fun add(found: ConvertedBook, hash: String, fileName: String, kind: SourceKind, direct: Boolean): Result {
+        val baseName = fileName.substringBeforeLast(".")
+        // A file without a title or author of its own may still say them in its name.
+        val fromName = FileNameMetadata.parse(fileName)
+        // Converters fall back to the file name for a book without a title; a book that
+        // comes as it is says its title itself, even when the file is named after it.
+        val ownTitle = found.title?.takeIf {
+            it.isNotBlank() && (direct || (it != baseName && it != FileNameMetadata.stem(fileName)))
+        }
+        val ownAuthor = found.author?.takeIf {
+            it.isNotBlank() && !it.equals("Unknown Author", ignoreCase = true) && !it.equals("Unknown", ignoreCase = true)
+        }
+        val nameSeries = fromName?.series?.takeIf { ownTitle == null && found.series == null }
+        val book = Book(
+            title = ownTitle ?: fromName?.title ?: baseName,
+            author = ownAuthor ?: fromName?.author ?: "Unknown Author",
+            filePath = found.file.absolutePath,
+            format = found.format,
+            coverPath = found.coverPath,
+            totalPages = found.totalPages,
+            fileSize = found.file.length(),
+            series = found.series ?: nameSeries,
+            seriesIndex = found.seriesIndex ?: fromName?.seriesIndex?.takeIf { nameSeries != null },
+            sourceFormat = if (direct) null else kind.label,
+            // Empty rather than null: looked for, and there was none.
+            description = found.description.orEmpty(),
+            contentHash = hash,
+            chapterLayout = ChapterLayout.CURRENT,
+        )
+        val id = bookRepository.insertBook(book)
+        if (book.format == BookFormat.EPUB) appScope.launch { textSearch.indexBook(id) }
+        return Result.Imported(book.copy(id = id))
     }
 
     /** Title, author, cover and series of a file the readers open as it is. */
@@ -290,23 +347,21 @@ class BookImporter @Inject constructor(
     }
 
     /**
-     * Two unrelated books can share a file name. Reuse a path only when it holds the same
-     * book already in the library (the same size, when [expectedSize] is known); otherwise
-     * pick a free name instead of overwriting.
+     * [fileName] in the books folder, or "name (2)" and so on. Two unrelated books can share
+     * a file name, and a name is taken as long as a book is kept under it, even one whose
+     * file has gone. The file is made at once, empty, which claims the name against a backup
+     * being restored at the same time.
      */
-    private suspend fun uniqueDestination(fileName: String, expectedSize: Long): File {
+    private suspend fun freeDestination(fileName: String): File {
         val base = fileName.substringBeforeLast(".", fileName)
         val ext = fileName.substringAfterLast(".", "")
-        for (index in 1 until 1000) {
+        var index = 1
+        while (true) {
             val name = if (index == 1) fileName else if (ext.isEmpty()) "$base ($index)" else "$base ($index).$ext"
             val candidate = File(booksDir, name)
-            if (!candidate.exists()) return candidate
-            val inLibrary = bookRepository.getBookByFilePath(candidate.absolutePath) != null
-            // Without a size to compare, a name alone says nothing: a free name is taken,
-            // and the content hash tells a second copy of the same book apart afterwards.
-            if (inLibrary && expectedSize > 0 && candidate.length() == expectedSize) return candidate
+            if (bookRepository.getBookByFilePath(candidate.absolutePath) == null && candidate.createNewFile()) return candidate
+            index++
         }
-        return File(booksDir, fileName)
     }
 }
 

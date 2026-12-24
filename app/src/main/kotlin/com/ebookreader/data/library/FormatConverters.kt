@@ -54,7 +54,9 @@ class FormatConverters @Inject constructor(
         val pages = ComicArchives.pages(zip)
         if (pages.isEmpty()) throw IllegalArgumentException("There are no pages in this comic")
         val meta = ComicArchives.metadata(zip)
-        val cover = zip.getInputStream(pages.first()).use { coverMaker.imageCover(it.readBytes(), file.name) }
+        // A first page that will not do for a cover does not keep the rest from being read.
+        val cover = runCatching { zip.getInputStream(pages.first()).use { it.readAtMost(ComicArchives.MAX_PAGE_BYTES) } }
+            .getOrNull()?.let { coverMaker.imageCover(it, file.name) }
         ConvertedBook(
             file = file,
             format = BookFormat.COMIC,

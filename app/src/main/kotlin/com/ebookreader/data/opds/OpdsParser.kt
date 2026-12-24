@@ -18,7 +18,10 @@ data class OpdsLink(
     val isFeed: Boolean get() = type?.contains("atom+xml") == true
 
     /** The format this file would be imported as, by its type or address; null if unreadable. */
-    val kind: SourceKind? get() = SourceKind.detect(href.substringAfterLast('/'), type)
+    val kind: SourceKind?
+        get() = SourceKind.detect(href.substringBefore('#').substringBefore('?').substringAfterLast('/'), type)
+            // "download?file=Dune.epub"
+            ?: SourceKind.detect(href, null)
 }
 
 /** One entry of a catalogue page: a book to download, or a further page to open. */
@@ -59,6 +62,8 @@ object OpdsParser {
     private const val IMAGE = "http://opds-spec.org/image"
     private const val THUMBNAIL = "http://opds-spec.org/image/thumbnail"
     private val Whitespace = Regex("""\s+""")
+    /** OpenSearch marks a parameter that may be left out with "?"; the words never are. */
+    private val SearchTerms = Regex("""\{searchTerms\??\}""")
 
     fun parse(input: InputStream, baseUrl: String): OpdsFeed {
         val parser = newParser()
@@ -102,7 +107,7 @@ object OpdsParser {
             title = feedTitle,
             entries = entries,
             next = feedLinks.firstOrNull { it.rel == "next" }?.href,
-            searchTemplate = search.firstOrNull { it.isFeed && "{searchTerms}" in it.href }?.href,
+            searchTemplate = search.firstOrNull { it.isFeed && SearchTerms.containsMatchIn(it.href) }?.href,
             searchDescription = search.firstOrNull { it.type?.contains("opensearchdescription") == true }?.href,
         )
     }
@@ -125,7 +130,7 @@ object OpdsParser {
 
     /** [template] with the query filled in and any optional parameters left out. */
     fun searchUrl(template: String, query: String): String =
-        template.replace("{searchTerms}", URLEncoder.encode(query.trim(), "UTF-8"))
+        SearchTerms.replace(template) { URLEncoder.encode(query.trim(), "UTF-8") }
             // Android's regex engine needs the closing brace escaped too.
             .replace(Regex("""\{[^}]*\?\}"""), "")
 
@@ -190,7 +195,7 @@ object OpdsParser {
                 cover = image(THUMBNAIL) ?: image(IMAGE),
                 acquisitions = acquisitions,
                 navigation = links.firstOrNull { it.isFeed && it.rel != "related" && it.rel != "self" },
-                related = links.filter { it.isFeed && it.rel == "related" },
+                related = links.filter { it.isFeed && it.rel == "related" }.distinctBy { it.href },
             )
         }
 

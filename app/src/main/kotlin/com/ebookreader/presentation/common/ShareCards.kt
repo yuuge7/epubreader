@@ -18,6 +18,7 @@ import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
 import com.ebookreader.R
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -41,7 +42,10 @@ object ShareCards {
     private const val HEIGHT = 1350
     private const val MARGIN = 104f
 
-    suspend fun shareQuote(context: Context, text: String, title: String, author: String, colors: BinderyColors) {
+    /** False when the card could not be made or there is nothing to share it with. */
+    suspend fun shareQuote(
+        context: Context, text: String, title: String, author: String, colors: BinderyColors,
+    ): Boolean = succeeds {
         val card = render("quote", context) { page(colors) { canvas ->
             val serif = font(context, R.font.literata, 400)
             val serifBold = font(context, R.font.literata, 600)
@@ -75,7 +79,8 @@ object ShareCards {
         send(context, card, "“${text.trim()}” — $title, $author")
     }
 
-    suspend fun shareYear(context: Context, year: YearInReading, colors: BinderyColors) {
+    /** False when the card could not be made or there is nothing to share it with. */
+    suspend fun shareYear(context: Context, year: YearInReading, colors: BinderyColors): Boolean = succeeds {
         val card = render("year-${year.year}", context) { page(colors) { canvas ->
             val serifBold = font(context, R.font.literata, 600)
             val sans = font(context, R.font.inter_tight, 500)
@@ -102,6 +107,18 @@ object ShareCards {
             }
         } }
         send(context, card, "My year in reading, ${year.year}")
+    }
+
+    /** A full disk or a device without a share sheet is no reason to take the app down. */
+    private suspend fun succeeds(share: suspend () -> Unit): Boolean = try {
+        share()
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
+    } catch (e: OutOfMemoryError) {
+        false
     }
 
     /** The paper, its fore-edge down the right, and whatever [draw] puts on it. */

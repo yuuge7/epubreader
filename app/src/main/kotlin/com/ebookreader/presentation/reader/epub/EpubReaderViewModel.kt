@@ -1,5 +1,6 @@
 package com.ebookreader.presentation.reader.epub
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ebookreader.data.epub.ChapterLayoutMigrator
@@ -20,6 +21,7 @@ import com.ebookreader.domain.model.TextFinder
 import com.ebookreader.domain.model.TocEntry
 import com.ebookreader.domain.repository.BookRepository
 import com.ebookreader.domain.repository.HighlightRepository
+import com.ebookreader.presentation.reader.OrderedWrites
 import com.ebookreader.presentation.reader.ReadingTimeRecorder
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -27,10 +29,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -136,7 +137,8 @@ class EpubReaderViewModel @Inject constructor(
     private val epubParser: EpubParser,
     private val layouts: ChapterLayoutMigrator,
     private val readAloudController: ReadAloudController,
-    @param:ApplicationScope private val appScope: CoroutineScope
+    @param:ApplicationScope private val appScope: CoroutineScope,
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
 
     private companion object {
@@ -146,6 +148,8 @@ class EpubReaderViewModel @Inject constructor(
         /** Scrolled this far into the final chapter counts as "read to the end". */
         const val END_OF_BOOK_FRACTION = 0.98f
         const val MAX_SEARCH_RESULTS = 200
+        /** Set once the book has opened at the place the screen was asked for. */
+        const val KEY_PLACED = "placed"
         const val MISSING_CHAPTER = "<html><head></head><body><p>Chapter content unavailable.</p></body></html>"
     }
 
@@ -153,6 +157,8 @@ class EpubReaderViewModel @Inject constructor(
     val uiState: StateFlow<EpubReaderUiState> = _uiState.asStateFlow()
 
     private val readingTime = ReadingTimeRecorder(bookRepository, appScope)
+    private val writes = OrderedWrites(appScope)
+    private var loading: Job? = null
 
     private var bookId: Long = -1L
     private var parsed: EpubParser.EpubParseResult? = null
@@ -193,10 +199,10 @@ class EpubReaderViewModel @Inject constructor(
      * @param searchQuery the words that hit, to be found on the page.
      */
     fun loadBook(id: Long, startChapter: Int = -1, searchQuery: String? = null) {
-        if (bookId == id && isBookLoaded) return
+        if (bookId == id && (isBookLoaded || loading?.isActive == true)) return
         bookId = id
         readingTime.bookId = id
-        viewModelScope.launch {
+        loading = viewModelScope.launch {
             // Positions below are read in the current chapter numbering.
             runCatching { layouts.ensureCurrent(id) }
             val book = bookRepository.getBookById(id) ?: run {
@@ -223,7 +229,8 @@ class EpubReaderViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         bookId = id,
-                        bookTitle = result.book.title.takeIf { t -> t != "Unknown Title" } ?: book.title,
+                        // The library's, which the reader may have corrected, not the file's.
+                        bookTitle = book.title,
                         bookAuthor = book.author,
                         chapters = chapters,
                         toc = result.book.toc,
@@ -240,7 +247,11 @@ class EpubReaderViewModel @Inject constructor(
                 }
                 isBookLoaded = true
                 readingTime.bookOpened()
-                if (startChapter in chapters.indices) {
+                // Once only: a screen brought back after the app was killed carries the same
+                // request, and the place read to since then is the one to open at.
+                val placed = savedState.get<Boolean>(KEY_PLACED) == true
+                savedState[KEY_PLACED] = true
+                if (startChapter in chapters.indices && !placed) {
                     goToChapter(
                         startChapter,
                         searchQuery?.let { PagePosition.Search(it) } ?: PagePosition.Fraction(0f)
@@ -268,6 +279,10 @@ class EpubReaderViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                _uiState.update { it.copy(error = openErrorMessage(e), isLoading = false) }
+            } catch (e: OutOfMemoryError) {
+                _uiState.update { it.copy(error = openErrorMessage(e), isLoading = false) }
+            } catch (e: StackOverflowError) {
                 _uiState.update { it.copy(error = openErrorMessage(e), isLoading = false) }
             }
         }
@@ -317,7 +332,10 @@ class EpubReaderViewModel @Inject constructor(
                 currentChapterIndex = index,
                 positionRequest = request,
                 chapterFraction = currentScrollFraction,
-                overallReadingProgress = weights.progressAt(index, currentScrollFraction)
+                overallReadingProgress = weights.progressAt(index, currentScrollFraction),
+                // Going back into a finished book is reading it again, and is saved as such;
+                // reaching the end once more finishes it once more.
+                isFinished = it.isFinished && index >= it.totalChapters - 1,
             )
         }
         savePosition(force = true)
@@ -365,7 +383,8 @@ class EpubReaderViewModel @Inject constructor(
 
     private fun addHighlight(selection: TextSelection, openNote: Boolean) {
         val chapter = _uiState.value.currentChapterIndex
-        viewModelScope.launch {
+        // appScope: marking a passage and closing the book at once must still keep it.
+        appScope.launch {
             val highlight = Highlight(
                 bookId = bookId,
                 chapterIndex = chapter,
@@ -381,20 +400,20 @@ class EpubReaderViewModel @Inject constructor(
 
     fun setHighlightColor(highlight: Highlight, color: HighlightColor) {
         lastColor = color
-        viewModelScope.launch { highlightRepository.updateHighlight(highlight.copy(color = color)) }
+        appScope.launch { highlightRepository.updateHighlight(highlight.copy(color = color)) }
     }
 
     fun editNote(highlight: Highlight) = _uiState.update { it.copy(noteFor = highlight, openHighlight = null) }
 
     fun saveNote(highlight: Highlight, note: String) {
-        viewModelScope.launch { highlightRepository.updateHighlight(highlight.copy(note = note.trim())) }
+        appScope.launch { highlightRepository.updateHighlight(highlight.copy(note = note.trim())) }
         _uiState.update { it.copy(noteFor = null) }
     }
 
     fun dismissNote() = _uiState.update { it.copy(noteFor = null) }
 
     fun deleteHighlight(highlight: Highlight) {
-        viewModelScope.launch { highlightRepository.deleteHighlight(highlight) }
+        appScope.launch { highlightRepository.deleteHighlight(highlight) }
         _uiState.update { it.copy(openHighlight = null) }
     }
 
@@ -421,7 +440,14 @@ class EpubReaderViewModel @Inject constructor(
 
     private fun chapterText(index: Int): String {
         chapterTexts[index]?.let { return it }
-        val text = visibleText(parsed?.chapterHtml(index).orEmpty())
+        // A chapter that cannot be read (a full disk, a file gone) has nothing to find.
+        val text = try {
+            visibleText(parsed?.chapterHtml(index).orEmpty())
+        } catch (e: Exception) {
+            return ""
+        } catch (e: OutOfMemoryError) {
+            return ""
+        }
         synchronized(chapterTexts) {
             if (cachedTextChars + text.length > MAX_CACHED_TEXT_CHARS) {
                 chapterTexts.clear()
@@ -456,6 +482,7 @@ class EpubReaderViewModel @Inject constructor(
                 val seen = HashSet<String>()
                 val hits = ArrayList<InBookHit>()
                 for ((index, chapter) in chapters.withIndex()) {
+                    ensureActive()
                     // A file the spine lists twice is searched once.
                     if (!seen.add(paths.getOrNull(index) ?: chapter.id)) continue
                     val text = chapterText(index)
@@ -496,7 +523,8 @@ class EpubReaderViewModel @Inject constructor(
     }
 
     fun updateScrollProgress(fraction: Float, span: Float = _uiState.value.screenSpan) {
-        if (!isBookLoaded) return
+        // A page not laid out yet can divide by nothing.
+        if (!isBookLoaded || !fraction.isFinite() || !span.isFinite()) return
         val f = fraction.coerceIn(0f, 1f)
         currentScrollFraction = f
         val chapter = _uiState.value.currentChapterIndex
@@ -545,21 +573,8 @@ class EpubReaderViewModel @Inject constructor(
         val fraction = currentScrollFraction
         val progress = if (weightsKnown) weights.progressAt(page, fraction) else storedProgress
         val label = _uiState.value.chapters.getOrNull(page)?.title
-        // appScope: this must still complete when the screen is being torn down. Numbered,
-        // so that of two writes launched together the older can never land last.
-        val seq = ++saveSeq
-        appScope.launch {
-            saveOrder.withLock {
-                if (seq < writtenSeq) return@withLock
-                writtenSeq = seq
-                bookRepository.updateReadingProgress(bookId, page, total, fraction, progress, label)
-            }
-        }
+        writes.launch { bookRepository.updateReadingProgress(bookId, page, total, fraction, progress, label) }
     }
-
-    private val saveOrder = Mutex()
-    private var saveSeq = 0L
-    private var writtenSeq = 0L
 
     /** Called when the page follows a link to another file in the book. */
     fun navigateToInternalLink(path: String, fragment: String?) {
@@ -681,7 +696,8 @@ class EpubReaderViewModel @Inject constructor(
         val draft = _uiState.value.bookmarkDraft ?: return
         val chapter = _uiState.value.chapters.getOrNull(draft.chapterIndex)
         _uiState.update { it.copy(bookmarkDraft = null) }
-        viewModelScope.launch {
+        val scrolled = currentScrollFraction
+        appScope.launch {
             bookRepository.addBookmark(
                 Bookmark(
                     bookId = bookId,
@@ -689,7 +705,7 @@ class EpubReaderViewModel @Inject constructor(
                     chapterId = chapter?.id,
                     chapterTitle = chapter?.title,
                     note = draft.note.trim(),
-                    scrollFraction = draft.place?.fraction ?: currentScrollFraction,
+                    scrollFraction = draft.place?.fraction ?: scrolled,
                     textOffset = draft.place?.offset ?: -1,
                     excerpt = draft.place?.text.orEmpty(),
                 )
@@ -698,7 +714,7 @@ class EpubReaderViewModel @Inject constructor(
     }
 
     fun deleteBookmark(bookmark: Bookmark) {
-        viewModelScope.launch { bookRepository.deleteBookmark(bookmark) }
+        appScope.launch { bookRepository.deleteBookmark(bookmark) }
     }
 
     fun goToBookmark(bookmark: Bookmark) {
@@ -713,13 +729,11 @@ class EpubReaderViewModel @Inject constructor(
     fun markAsFinished(jumpToEnd: Boolean = true) {
         val total = _uiState.value.totalChapters.coerceAtLeast(1)
         val lastIndex = total - 1
-        appScope.launch { bookRepository.markBookFinished(bookId, total) }
+        writes.launch { bookRepository.markBookFinished(bookId, total) }
         _uiState.update { it.copy(isFinished = true, overallReadingProgress = 1f) }
         // Tapping "finished" from anywhere in the book must also *show* the ending,
         // otherwise the title bar and the page disagree.
-        if (jumpToEnd && _uiState.value.currentChapterIndex != lastIndex) {
-            goToChapter(lastIndex)
-        }
+        if (jumpToEnd) goToChapter(lastIndex, PagePosition.Fraction(1f))
     }
 
     // ── This book's own settings ─────────────────────────────────────────────
@@ -789,9 +803,11 @@ class EpubReaderViewModel @Inject constructor(
 
 /** Why a book would not open, in words for the reader rather than the exception's. */
 internal fun openErrorMessage(e: Throwable): String = when (e) {
-    is java.io.FileNotFoundException -> "The book's file is missing. Remove it and import it again."
+    // Opening a missing zip throws one or the other, by Android version.
+    is java.io.FileNotFoundException, is java.nio.file.NoSuchFileException -> "The book's file is missing. Import it again to bring it back; your place and highlights are kept."
     is java.util.zip.ZipException, is java.io.EOFException ->
         "This book's file is damaged or is not an EPUB, so it can't be opened."
     is java.io.IOException -> "The book could not be read. Try again, or import it again."
+    is OutOfMemoryError -> "This book is too large to open on this device."
     else -> "This book could not be opened."
 }

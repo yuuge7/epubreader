@@ -127,6 +127,25 @@ class ConvertersTest {
         assertTrue(book.chapters[1].body.contains("<blockquote>"))
     }
 
+    @Test
+    fun `markdown leaves addresses alone and chapter titles without marks`() {
+        val book = MarkdownConverter.convert(
+            "## The *Red* [Room](r.html) ##\n\nSee [this](https://example.org/my_first_page_.html) and _that_.\n\n# Next\n\nx".toByteArray(), "x"
+        )
+        assertEquals("The Red Room", book.chapters[0].title)
+        val body = book.chapters[0].body
+        assertTrue(body, body.contains("href=\"https://example.org/my_first_page_.html\">this</a>"))
+        assertTrue(body, body.contains("<em>that</em>"))
+    }
+
+    @Test
+    fun `a heading that ends in a hash of its own keeps it`() {
+        val book = MarkdownConverter.convert("# Learning C#\n\nx\n\n## F# too ##\n\ny".toByteArray(), "x")
+        assertEquals("Learning C#", book.title)
+        assertEquals("F# too", book.chapters.last().title)
+        assertTrue(book.chapters.last().body.contains("<h2>F# too</h2>"))
+    }
+
     // ── FB2 ──────────────────────────────────────────────────────────────────
 
     private val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0)
@@ -170,6 +189,15 @@ class ConvertersTest {
         assertEquals(1, book.resources.size)
         // And it opens.
         assertEquals(3, roundTrip(book).book.chapters.size)
+    }
+
+    @Test
+    fun `a series number that is no number is left out`() {
+        val book = Fb2Converter.convert(fb2().replace("number=\"3\"", "number=\"NaN\"").toByteArray(), "x")
+        assertEquals("Late works", book.series)
+        assertEquals(null, book.seriesIndex)
+        val comic = ComicArchives.parseComicInfo("<ComicInfo><Series>S</Series><Number>Infinity</Number></ComicInfo>")
+        assertEquals(null, comic?.number)
     }
 
     // ── Kindle ───────────────────────────────────────────────────────────────

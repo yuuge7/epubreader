@@ -23,6 +23,8 @@ interface BookRepository {
     /** Sets the cover; a replaced cover the app made is deleted. */
     suspend fun updateCover(bookId: Long, coverPath: String?)
     suspend fun updateReadingSettings(bookId: Long, settings: BookReadingSettings?)
+    /** Points the book at its file again, after that had gone. */
+    suspend fun updateFile(bookId: Long, filePath: String, fileSize: Long, contentHash: String?)
     suspend fun insertBook(book: Book): Long
     suspend fun updateBook(book: Book)
     suspend fun deleteBook(book: Book)
@@ -41,6 +43,11 @@ interface BookRepository {
         progress: Float,
         /** Where the reader is, in words; null leaves the stored label as it is. */
         positionLabel: String? = null,
+        /**
+         * The page read to, when the one saved is only the first on screen: a finished book
+         * whose last page shows below the one before it is still finished.
+         */
+        reachedPage: Int = page,
     )
 
     /** What the reader measured of a book's text: total, and per chapter in order. */

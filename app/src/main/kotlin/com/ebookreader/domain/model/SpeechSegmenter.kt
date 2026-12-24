@@ -11,7 +11,15 @@ data class SpokenSentence(val start: Int, val end: Int, val text: String)
 object SpeechSegmenter {
 
     private const val MAX_CHARS = 280
-    private val Closers = setOf('"', '\'', ')', ']', '”', '’', '»')
+    /**
+     * Cut here even without a space to cut at. The speech engine refuses anything past
+     * 4000 characters, and refused text is skipped, not read.
+     */
+    private const val HARD_MAX_CHARS = 1000
+    private val Closers = setOf('"', '\'', ')', ']', '”', '’', '»', '」', '』', '）', '》', '】')
+    /** Chinese and Japanese sentence ends, which no space follows. */
+    private val WideTerminals = setOf('。', '！', '？', '｡')
+    private val WidePauses = setOf('，', '、', '；', '：')
     private val Abbreviations = setOf(
         "mr", "mrs", "ms", "dr", "st", "jr", "sr", "vs", "mt", "prof", "rev", "gen", "capt", "col", "lt", "messrs",
     )
@@ -36,6 +44,14 @@ object SpeechSegmenter {
                 continue
             }
             val terminal = c == '.' || c == '!' || c == '?' || c == '…'
+            if (c in WideTerminals) {
+                var end = i + 1
+                while (end < text.length && (text[end] in Closers || text[end] in WideTerminals)) end++
+                push(start, end)
+                start = end
+                i = end
+                continue
+            }
             if (terminal && (i + 1 >= text.length || text[i + 1].isWhitespace() || text[i + 1] in Closers)) {
                 var end = i + 1
                 while (end < text.length && text[end] in Closers) end++
@@ -50,7 +66,14 @@ object SpeechSegmenter {
                 i = end
                 continue
             }
-            if (i - start > MAX_CHARS && c.isWhitespace()) {
+            val length = i - start
+            if (length > MAX_CHARS && c.isWhitespace()) {
+                push(start, i)
+                start = i
+            } else if (length > MAX_CHARS && c in WidePauses) {
+                push(start, i + 1)
+                start = i + 1
+            } else if (length >= HARD_MAX_CHARS && !c.isLowSurrogate()) {
                 push(start, i)
                 start = i
             }

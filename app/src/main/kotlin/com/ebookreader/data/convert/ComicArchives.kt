@@ -1,5 +1,7 @@
 package com.ebookreader.data.convert
 
+import com.ebookreader.data.library.readAtMost
+import com.ebookreader.domain.model.parseSeriesIndex
 import com.github.junrar.Archive
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
@@ -41,7 +43,7 @@ object ComicArchives {
     fun metadata(zip: ZipFile): ComicMetadata {
         val entry = zip.entries().asSequence().firstOrNull { it.name.substringAfterLast('/').equals("ComicInfo.xml", true) }
             ?: return ComicMetadata()
-        return runCatching { parseComicInfo(zip.getInputStream(entry).use { it.readBytes() }.toString(Charsets.UTF_8)) }
+        return runCatching { parseComicInfo(zip.getInputStream(entry).use { it.readAtMost(1L shl 20) }.toString(Charsets.UTF_8)) }
             .getOrDefault(ComicMetadata())
     }
 
@@ -61,7 +63,7 @@ object ComicArchives {
             title = values["Title"],
             writer = values["Writer"],
             series = values["Series"],
-            number = values["Number"]?.toFloatOrNull(),
+            number = values["Number"]?.let(::parseSeriesIndex),
         )
     }
 
@@ -91,7 +93,7 @@ object ComicArchives {
     }
 
     /** One page past this is not an image anyone drew: refused before it fills memory. */
-    private const val MAX_PAGE_BYTES = 64L shl 20
+    internal const val MAX_PAGE_BYTES = 64L shl 20
 
     private class CappedBuffer(private val limit: Long) : java.io.ByteArrayOutputStream() {
         private fun check(more: Int) {

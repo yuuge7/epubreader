@@ -4,6 +4,7 @@ import androidx.core.graphics.createBitmap
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
@@ -81,10 +82,17 @@ class CoverMaker @Inject constructor(
 
     private fun save(bitmap: Bitmap, bookFileName: String): String {
         val dest = File(coversDir, "${stem(bookFileName)}_cover.jpg")
+        // JPEG has no transparency, and turns what was see-through black.
+        val solid = if (bitmap.hasAlpha()) {
+            createBitmap(bitmap.width, bitmap.height).also { paper ->
+                Canvas(paper).apply { drawColor(Color.WHITE); drawBitmap(bitmap, 0f, 0f, null) }
+                bitmap.recycle()
+            }
+        } else bitmap
         try {
-            dest.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+            dest.outputStream().use { solid.compress(Bitmap.CompressFormat.JPEG, 85, it) }
         } finally {
-            bitmap.recycle()
+            solid.recycle()
         }
         return dest.absolutePath
     }
@@ -92,8 +100,10 @@ class CoverMaker @Inject constructor(
     /**
      * The book's whole file name, extension included, made safe for a file name: "Dune.epub"
      * and "Dune.pdf" each keep a cover of their own instead of overwriting one another's.
+     * The hash tells "a.b.epub" from "a_b.epub", and stands in for what a long name loses.
      */
-    private fun stem(bookFileName: String): String = bookFileName.replace('.', '_')
+    private fun stem(bookFileName: String): String =
+        capFileName(bookFileName.replace('.', '_'), 200) + "_" + Integer.toHexString(bookFileName.hashCode())
 
     private companion object {
         /** Wide enough for the largest place a cover is shown, the continue-reading card. */

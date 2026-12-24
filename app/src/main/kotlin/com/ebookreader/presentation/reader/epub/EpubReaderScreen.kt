@@ -62,6 +62,7 @@ import com.ebookreader.presentation.reader.ReaderWindow
 import com.ebookreader.presentation.reader.rememberReducedMotion
 import com.ebookreader.presentation.reader.rememberSittingSeconds
 import com.ebookreader.presentation.reader.rememberTouchExploration
+import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -123,10 +124,17 @@ private fun EpubReaderContent(
     val pageHandles = remember { mutableStateMapOf<Int, PageHandle>() }
     val context = LocalContext.current
     val pageColors = Bindery.colors
+    // Drawn outside the effect: consuming the quote changes the effect's key, which would
+    // cancel the card halfway through.
+    val quoteScope = rememberCoroutineScope()
     LaunchedEffect(uiState.quote) {
         uiState.quote?.let { quote ->
+            quoteScope.launch {
+                if (!ShareCards.shareQuote(context, quote.text, quote.title, quote.author, pageColors)) {
+                    Toast.makeText(context, "The quote card could not be made", Toast.LENGTH_LONG).show()
+                }
+            }
             viewModel.consumeQuote()
-            ShareCards.shareQuote(context, quote.text, quote.title, quote.author, pageColors)
         }
     }
     val light = lightDraft ?: settings.readerLight

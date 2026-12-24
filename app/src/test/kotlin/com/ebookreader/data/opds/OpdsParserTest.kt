@@ -109,4 +109,22 @@ A Gothic novel.
     fun `a page that is not a feed is refused`() {
         parse("<html><body>Not here</body></html>")
     }
+
+    @Test
+    fun `search words marked optional are still put in`() {
+        val feed = parse(
+            """<feed xmlns="http://www.w3.org/2005/Atom"><title>C</title>
+<link rel="search" type="application/atom+xml" href="/search?q={searchTerms?}&amp;page={startPage?}"/></feed>""",
+            "https://example.org/",
+        )
+        val template = feed.searchTemplate!!
+        assertEquals("https://example.org/search?q=war+%26+peace&page=", OpdsParser.searchUrl(template, " war & peace "))
+    }
+
+    @Test
+    fun `a file's format is read from its address whatever follows it`() {
+        assertEquals(SourceKind.EPUB, OpdsLink("https://example.org/dune.epub?token=a/b.c").kind)
+        assertEquals(SourceKind.PDF, OpdsLink("https://example.org/dune.pdf#page=2").kind)
+        assertEquals(SourceKind.EPUB, OpdsLink("https://example.org/get?file=dune.epub").kind)
+    }
 }

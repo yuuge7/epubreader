@@ -77,5 +77,5 @@ internal fun ReadAloudBar(
 }
 
 /** "1×", "1.25×", "0.75×". */
-private fun formatRate(rate: Float): String =
+internal fun formatRate(rate: Float): String =
     String.format(Locale.getDefault(), "%.2f", rate).trimEnd('0').trimEnd('.', ',') + "×"

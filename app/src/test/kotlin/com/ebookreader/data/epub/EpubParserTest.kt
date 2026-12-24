@@ -502,4 +502,135 @@ class EpubParserTest {
         // No staging folder is left behind.
         assertFalse(cache.listFiles()!!.any { it.name.contains(".part") })
     }
+
+    // ── Books found in the wild ──────────────────────────────────────────────
+
+    private fun oneChapter(metadata: String = defaultMetadata, manifest: String = "", files: Map<String, String> = emptyMap()) = mapOf(
+        "META-INF/container.xml" to container,
+        "OEBPS/content.opf" to opf(
+            metadata = metadata,
+            manifest = manifest + """<item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>""",
+            spine = """<itemref idref="one"/>""",
+        ),
+        "OEBPS/one.xhtml" to chapter("<p>1</p>"),
+    ) + files
+
+    private fun epubOf(name: String, files: Map<String, ByteArray>): File {
+        val file = File(temp.root, name)
+        ZipOutputStream(file.outputStream()).use { zip ->
+            files.forEach { (path, content) ->
+                zip.putNextEntry(ZipEntry(path)); zip.write(content); zip.closeEntry()
+            }
+        }
+        return file
+    }
+
+    @Test
+    fun `the first title and author are the book's, not a subtitle or translator`() {
+        val book = epub("titles.epub", oneChapter(
+            metadata = "<dc:title>Main\n  Title</dc:title><dc:title>A Subtitle</dc:title>" +
+                "<dc:creator>First Author</dc:creator><dc:creator>A Translator</dc:creator>",
+        ))
+        val meta = parser.readMetadata(book.path)!!
+        assertEquals("Main Title", meta.title)
+        assertEquals("First Author", meta.author)
+    }
+
+    @Test
+    fun `a declared cover wins over an image that is only named like one`() {
+        val images = """
+            <item id="back-cover" href="back.jpg" media-type="image/jpeg"/>
+            <item id="img1" href="front.jpg" media-type="image/jpeg"/>
+        """
+        val files = mapOf("OEBPS/back.jpg" to "BACK", "OEBPS/front.jpg" to "FRONT")
+        fun cover(name: String, metadata: String, manifest: String) =
+            parser.readMetadata(epub(name, oneChapter(metadata, manifest, files)).path)!!.coverImage?.decodeToString()
+
+        assertEquals("FRONT", cover("c1.epub", defaultMetadata + """<meta name="cover" content="img1"/>""", images))
+        assertEquals("FRONT", cover("c2.epub", defaultMetadata + """<meta name="cover" content="front.jpg"/>""", images))
+        assertEquals(
+            "FRONT",
+            cover("c3.epub", defaultMetadata, images.replace("""href="front.jpg"""", """href="front.jpg" properties="cover-image"""")),
+        )
+        assertEquals("BACK", cover("c4.epub", defaultMetadata, images))
+    }
+
+    @Test
+    fun `a package that is not well-formed still opens`() {
+        val files = oneChapter(metadata = "<dc:title>Tom & Jerry</dc:title><calibre:x>1</calibre:x>")
+        val result = parser.parseAndExtract(epub("loose.epub", files).path)
+        assertEquals(1, result.book.chapters.size)
+        assertTrue(result.chapterHtml(0)!!.contains("<p>1</p>"))
+    }
+
+    @Test
+    fun `files zipped under encoded or backslashed names are found`() {
+        val base = oneChapter()
+        val renamed = base.filterKeys { it != "OEBPS/one.xhtml" }
+        val opfWithSpace = base.getValue("OEBPS/content.opf").replace("one.xhtml", "part%20one.xhtml")
+
+        val encoded = renamed + ("OEBPS/content.opf" to opfWithSpace) + ("OEBPS/part%20one.xhtml" to chapter("<p>enc</p>"))
+        assertTrue(parser.parseAndExtract(epub("enc.epub", encoded).path).chapterHtml(0)!!.contains("enc"))
+
+        val windows = base.mapKeys { it.key.replace('/', '\\') }
+        val result = parser.parseAndExtract(epub("win.epub", windows).path)
+        assertTrue(result.chapterHtml(0)!!.contains("<p>1</p>"))
+        assertEquals("The Test Book", parser.readMetadata(File(temp.root, "win.epub").path)!!.title)
+    }
+
+    @Test
+    fun `chapters in older encodings read as what they are`() {
+        val text = "<p>\u201ecaf\u00e9\u201c</p>"
+        fun open(name: String, bytes: ByteArray): String {
+            val files = oneChapter().mapValues { it.value.toByteArray() } + ("OEBPS/one.xhtml" to bytes)
+            return parser.parseAndExtract(epubOf(name, files).path).chapterHtml(0)!!
+        }
+        val body = "<html><head><title>t</title></head><body>$text</body></html>"
+        assertTrue(open("u16.epub", ("""<?xml version="1.0" encoding="UTF-16"?>""" + body).toByteArray(Charsets.UTF_16)).contains(text))
+        assertTrue(open("u16le.epub", body.toByteArray(Charsets.UTF_16LE)).contains(text))
+        // Declared Latin-1 is read the way browsers do, as Windows-1252, which has the quotes.
+        val latin = """<?xml version="1.0" encoding="iso-8859-1"?>""" + body
+        assertTrue(open("cp.epub", latin.toByteArray(charset("windows-1252"))).contains(text))
+        // UTF-8 that still names its old encoding is UTF-8.
+        assertTrue(open("stale.epub", latin.toByteArray()).contains(text))
+    }
+
+    @Test
+    fun `a chapter evicted from the cache under an open book comes back`() {
+        val result = parser.parseAndExtract(standardBook("evicted.epub").path)
+        val unpacked = cache.walkTopDown().filter { it.name == "two.xhtml" }.single()
+        assertTrue(unpacked.delete())
+        assertTrue(result.chapterHtml(1)!!.contains("b".repeat(100)))
+
+        // And one gone before the book is opened again.
+        assertTrue(cache.walkTopDown().single { it.name == "one.xhtml" }.delete())
+        assertTrue(parser.parseAndExtract(File(temp.root, "evicted.epub").path).chapterHtml(0)!!.contains("a".repeat(300)))
+    }
+
+    @Test
+    fun `a book whose file is gone is read from what is left unpacked`() {
+        val file = standardBook("gone.epub")
+        parser.parseAndExtract(file.path)
+        assertTrue(cache.walkTopDown().single { it.name == "two.xhtml" }.delete())
+        assertTrue(file.delete())
+        val result = parser.parseAndExtract(file.path)
+        assertTrue(result.chapterHtml(0)!!.contains("a".repeat(300)))
+        assertEquals(null, result.chapterHtml(1))
+        assertTrue(result.chapterHtml(0)!!.contains("a".repeat(300)))
+    }
+
+    @Test
+    fun `contents nested without end do not overflow`() {
+        val depth = 20_000
+        val open = """<navPoint id="n"><navLabel><text>T</text></navLabel><content src="one.xhtml"/>"""
+        val ncx = """<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>""" +
+            open.repeat(depth) + "</navPoint>".repeat(depth) + "</navMap></ncx>"
+        val book = epub("deep.epub", oneChapter(
+            manifest = """<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>""",
+            files = mapOf("OEBPS/toc.ncx" to ncx),
+        ))
+        val result = parser.parseAndExtract(book.path)
+        assertEquals(1, result.book.chapters.size)
+        assertTrue(result.book.toc.flatten().isNotEmpty())
+    }
 }

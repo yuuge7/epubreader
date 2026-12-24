@@ -27,6 +27,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.Normalizer
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -77,7 +80,7 @@ class CollectionRepositoryImpl @Inject constructor(
         dao.addBooks(bookIds.map { BookCollectionEntity(it, collectionId) })
 
     override suspend fun removeBooks(collectionId: Long, bookIds: List<Long>) {
-        if (bookIds.isNotEmpty()) dao.removeBooks(collectionId, bookIds)
+        bookIds.chunked(MAX_QUERY_IDS).forEach { dao.removeBooks(collectionId, it) }
     }
 }
 
@@ -109,6 +112,8 @@ class BookTextSearchImpl @Inject constructor(
             bookDao.setTextIndexed(bookId, true)
             return
         }
+        // Its file has gone. Left unindexed: the file may be imported again.
+        if (!withContext(Dispatchers.IO) { File(book.filePath).isFile }) return
         val parsed = withContext(Dispatchers.IO) {
             runCatching {
                 val result = epubParser.parseAndExtract(book.filePath)
@@ -123,10 +128,12 @@ class BookTextSearchImpl @Inject constructor(
         }
         // One transaction: killed half-way, the book is either indexed or not, never
         // indexed twice nor marked indexed with its rows gone.
-        database.withTransaction {
+        val stillThere = database.withTransaction {
+            // Removed while it was being read: its text must not come back without it.
+            val current = bookDao.getBookById(bookId) ?: return@withTransaction false
             // bookId is not an indexed column of the FTS table, so this delete reads the
             // whole index: only worth it for a book that is in there.
-            if (bookDao.getBookById(bookId)?.textIndexed == true) textDao.deleteForBook(bookId)
+            if (current.textIndexed) textDao.deleteForBook(bookId)
             parsed?.let { (rows, weights) ->
                 if (rows.isNotEmpty()) textDao.insertAll(rows)
                 // Measured here too, so "time left" is known before the book is first opened.
@@ -134,7 +141,9 @@ class BookTextSearchImpl @Inject constructor(
             }
             // A book that cannot be parsed is marked too, or it would be retried on every launch.
             bookDao.setTextIndexed(bookId, true)
+            true
         }
+        if (!stillThere) withContext(Dispatchers.IO) { runCatching { epubParser.clearCache(book.filePath) } }
     }
 
     override suspend fun indexPending() {
@@ -157,10 +166,26 @@ class BookTextSearchImpl @Inject constructor(
 /**
  * A user's words as an FTS4 query that cannot fail to parse: every word is matched as a
  * term, the last as a prefix so results come while typing. Operators and quotes in the
- * input are dropped rather than interpreted. Null when nothing searchable is left.
+ * input are dropped rather than interpreted: AND, OR, NOT and NEAR are operators only in
+ * capitals, and the index does not mind the case. Null when nothing searchable is left.
  */
 internal fun ftsMatchQuery(input: String): String? {
     val words = input.split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotEmpty() }
     if (words.isEmpty()) return null
-    return words.mapIndexed { i, w -> if (i == words.lastIndex) "$w*" else w }.joinToString(" ")
+    return words.map { it.lowercase(Locale.ROOT) }
+        .mapIndexed { i, w -> if (i == words.lastIndex) "$w*" else w }.joinToString(" ")
 }
+
+/** SQLite before 3.32 (Android 11 and older) takes 999 values in one query. */
+internal const val MAX_QUERY_IDS = 900
+
+/** Whether [query] is somewhere in one of [fields], letter case and accents aside. */
+internal fun matchesSearch(query: String, vararg fields: String): Boolean {
+    val wanted = query.searchable().trim()
+    return wanted.isNotEmpty() && fields.any { wanted in it.searchable() }
+}
+
+private val Accents = Regex("""\p{Mn}+""")
+
+private fun String.searchable(): String =
+    Normalizer.normalize(this, Normalizer.Form.NFD).replace(Accents, "").lowercase(Locale.ROOT)

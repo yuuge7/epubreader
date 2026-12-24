@@ -211,7 +211,7 @@ fun PdfReaderScreen(
                                     }
                                 }
                             }
-                            val marked = uiState.isCurrentPageBookmarked
+                            val marked = uiState.bookmarks.any { it.page == currentPage }
                             IconButton(
                                 onClick = {
                                     if (marked) viewModel.removeBookmarkFromPage(currentPage)

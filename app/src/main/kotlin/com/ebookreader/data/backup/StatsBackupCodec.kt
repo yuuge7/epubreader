@@ -43,8 +43,8 @@ object StatsBackupCodec {
                     put("format", book.format)
                     put("totalPages", book.totalPages)
                     put("currentPage", book.currentPage)
-                    put("scrollFraction", book.scrollFraction.toDouble())
-                    put("progress", book.progress.toDouble())
+                    put("scrollFraction", book.scrollFraction.orZero())
+                    put("progress", book.progress.orZero())
                     put("readingStatus", book.readingStatus)
                     put("isFavorite", book.isFavorite)
                     put("dateAdded", book.dateAdded)
@@ -68,6 +68,7 @@ object StatsBackupCodec {
                     put("durationSeconds", session.durationSeconds)
                     put("startedAt", session.startedAt)
                     put("timestamp", session.timestamp)
+                    put("bookFormat", session.bookFormat)
                 }
             )
         }
@@ -124,7 +125,7 @@ object StatsBackupCodec {
             val format = obj.optString("format", "EPUB")
             val totalPages = obj.optInt("totalPages", 0)
             val currentPage = obj.optInt("currentPage", 0)
-            val scrollFraction = obj.optDouble("scrollFraction", 0.0).toFloat()
+            val scrollFraction = obj.optDouble("scrollFraction", 0.0).toFloat().takeIf { it.isFinite() } ?: 0f
             val status = obj.optString("readingStatus", "NOT_STARTED")
             BookStatsSnapshot(
                 title = obj.optString("title"),
@@ -136,7 +137,7 @@ object StatsBackupCodec {
                 // Files written before progress was stored get the estimate the app
                 // showed at the time, the same one the v5 -> v6 migration seeds.
                 progress = obj.optDouble("progress", Double.NaN).toFloat()
-                    .takeUnless { it.isNaN() }
+                    .takeIf { it.isFinite() }
                     ?: legacyProgress(format, status, currentPage, scrollFraction, totalPages),
                 readingStatus = status,
                 isFavorite = obj.optBoolean("isFavorite", false),
@@ -159,7 +160,8 @@ object StatsBackupCodec {
                 // the v4 -> v5 database migration makes for rows of that vintage.
                 startedAt = obj.optLong("startedAt", 0L)
                     .takeIf { it > 0L } ?: (endedAt - duration * 1000L),
-                timestamp = endedAt
+                timestamp = endedAt,
+                bookFormat = if (obj.isNull("bookFormat")) null else obj.optString("bookFormat").ifBlank { null },
             )
         }.filter { it.durationSeconds > 0 && it.timestamp > 0 }
 
@@ -190,6 +192,9 @@ object StatsBackupCodec {
             highlights = highlights,
         )
     }
+
+    /** JSON has no NaN or Infinity, and refuses the whole file over one. */
+    private fun Float.orZero(): Double = if (isFinite()) toDouble() else 0.0
 
     private fun legacyProgress(
         format: String,

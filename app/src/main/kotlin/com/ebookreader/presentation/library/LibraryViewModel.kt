@@ -259,7 +259,7 @@ class LibraryViewModel @Inject constructor(
     fun markSelectedFinished() {
         val books = selectedBooks()
         viewModelScope.launch {
-            books.forEach { bookRepository.markBookFinished(it.id, it.totalPages.coerceAtLeast(1)) }
+            books.forEach { bookRepository.markBookFinished(it.id, it.totalPages) }
             say(plural(books.size, "book") + " marked finished")
         }
         clearSelection()
@@ -341,7 +341,7 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun markAsFinished(book: Book) {
-        viewModelScope.launch { bookRepository.markBookFinished(book.id, book.totalPages.coerceAtLeast(1)) }
+        viewModelScope.launch { bookRepository.markBookFinished(book.id, book.totalPages) }
     }
 
     fun markAsUnread(book: Book) {

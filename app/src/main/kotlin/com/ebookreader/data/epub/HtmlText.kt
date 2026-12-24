@@ -18,14 +18,52 @@ private val BreakingElements = setOf(
     "header", "footer", "figure", "figcaption", "hr", "pre", "body",
 )
 
-/** The named references that turn up in books; any other counts as one unknown character. */
-private val NamedEntities = mapOf(
-    "amp" to '&', "lt" to '<', "gt" to '>', "quot" to '"', "apos" to '\'', "nbsp" to ' ',
-    "mdash" to '—', "ndash" to '–', "hellip" to '…', "lsquo" to '‘', "rsquo" to '’',
-    "ldquo" to '“', "rdquo" to '”', "laquo" to '«', "raquo" to '»', "shy" to '\u00AD',
-    "copy" to '©', "reg" to '®', "deg" to '°', "middot" to '·', "bull" to '•',
-    "eacute" to 'é', "egrave" to 'è', "agrave" to 'à', "aacute" to 'á', "ccedil" to 'ç',
-    "ouml" to 'ö', "uuml" to 'ü', "auml" to 'ä', "szlig" to 'ß', "aelig" to 'æ',
+/** The named references of HTML 4, and the letters of Central Europe from HTML 5. */
+private val NamedEntities: Map<String, Int> = buildMap {
+    fun run(first: Int, names: String) = names.split(' ').forEachIndexed { i, name -> put(name, first + i) }
+    run(
+        160,
+        "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr " +
+            "deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest " +
+            "Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml " +
+            "ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig " +
+            "agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml " +
+            "eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml",
+    )
+    run(913, "Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho")
+    run(931, "Sigma Tau Upsilon Phi Chi Psi Omega")
+    run(945, "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigmaf")
+    run(963, "sigma tau upsilon phi chi psi omega")
+    putAll(
+        mapOf(
+            "amp" to 38, "lt" to 60, "gt" to 62, "quot" to 34, "apos" to 39,
+            "OElig" to 338, "oelig" to 339, "Scaron" to 352, "scaron" to 353, "Yuml" to 376, "fnof" to 402,
+            "circ" to 710, "tilde" to 732, "ensp" to 8194, "emsp" to 8195, "thinsp" to 8201,
+            "zwnj" to 8204, "zwj" to 8205, "lrm" to 8206, "rlm" to 8207, "ndash" to 8211, "mdash" to 8212,
+            "lsquo" to 8216, "rsquo" to 8217, "sbquo" to 8218, "ldquo" to 8220, "rdquo" to 8221, "bdquo" to 8222,
+            "dagger" to 8224, "Dagger" to 8225, "bull" to 8226, "hellip" to 8230, "permil" to 8240,
+            "prime" to 8242, "Prime" to 8243, "lsaquo" to 8249, "rsaquo" to 8250, "oline" to 8254, "frasl" to 8260,
+            "euro" to 8364, "trade" to 8482, "larr" to 8592, "uarr" to 8593, "rarr" to 8594, "darr" to 8595,
+            "minus" to 8722, "infin" to 8734, "asymp" to 8776, "ne" to 8800, "le" to 8804, "ge" to 8805,
+            "Abreve" to 258, "abreve" to 259, "Aogon" to 260, "aogon" to 261, "Cacute" to 262, "cacute" to 263,
+            "Ccaron" to 268, "ccaron" to 269, "Dcaron" to 270, "dcaron" to 271, "Dstrok" to 272, "dstrok" to 273,
+            "Eogon" to 280, "eogon" to 281, "Ecaron" to 282, "ecaron" to 283, "Lstrok" to 321, "lstrok" to 322,
+            "Nacute" to 323, "nacute" to 324, "Ncaron" to 327, "ncaron" to 328, "Odblac" to 336, "odblac" to 337,
+            "Rcaron" to 344, "rcaron" to 345, "Sacute" to 346, "sacute" to 347, "Scedil" to 350, "scedil" to 351,
+            "Tcedil" to 354, "tcedil" to 355, "Tcaron" to 356, "tcaron" to 357, "Uring" to 366, "uring" to 367,
+            "Udblac" to 368, "udblac" to 369, "Zacute" to 377, "zacute" to 378, "Zdot" to 379, "zdot" to 380,
+            "Zcaron" to 381, "zcaron" to 382,
+        )
+    )
+}
+
+/**
+ * What the references 128 to 159 mean: control characters by the letter of the standard,
+ * but every browser reads them as Windows-1252, and old books write their dashes so.
+ */
+private val Windows1252 = intArrayOf(
+    0x20AC, 0xFFFD, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0xFFFD, 0x017D, 0xFFFD,
+    0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0xFFFD, 0x017E, 0x0178,
 )
 
 /** Takes characters one at a time without boxing them, which a (Char) -> Unit would. */
@@ -45,9 +83,13 @@ internal fun scanVisibleText(html: String, sink: CharSink) {
         val c = html[i]
         when {
             html.startsWith("<!--", i) -> i = html.indexOf("-->", i + 4).let { if (it < 0) end else it + 3 }
+            // Only a letter, "/", "!" or "?" after it makes a tag; "a < b" and "<3" are text.
+            c == '<' && !html.startsTag(i) -> { sink.accept(c); i++ }
             c == '<' -> {
-                val hidden = HiddenElements.firstOrNull { html.opensElement(i, it) }
                 val close = html.indexOf('>', i + 1)
+                // XHTML may close such an element in its own tag: there is nothing to skip then.
+                val hidden = if (close > 0 && html[close - 1] == '/') null
+                else HiddenElements.firstOrNull { html.opensElement(i, it) }
                 if (close < 0) {
                     i = end
                 } else {
@@ -61,10 +103,17 @@ internal fun scanVisibleText(html: String, sink: CharSink) {
             }
             c == '&' -> {
                 val after = html.entityEnd(i)
-                if (after == null) {
+                val code = if (after == null) -1 else html.decodeEntity(i + 1, after - 1)
+                if (after == null || code < 0) {
+                    // Not a reference, or one nobody knows: shown as it is written.
                     sink.accept('&'); i++
                 } else {
-                    sink.accept(html.decodeEntity(i + 1, after - 1)); i = after
+                    if (code <= 0xFFFF) sink.accept(code.toChar())
+                    else {
+                        sink.accept(Character.highSurrogate(code))
+                        sink.accept(Character.lowSurrogate(code))
+                    }
+                    i = after
                 }
             }
             // A line break in the markup is only a space: books wrap their source at 80
@@ -112,7 +161,7 @@ internal fun visibleText(html: String): String {
 }
 
 /** Whether a start tag for [name] (and not, say, <header> for "head") begins at [at]. */
-internal fun String.opensElement(at: Int, name: String): Boolean {
+private fun String.opensElement(at: Int, name: String): Boolean {
     val after = at + 1 + name.length
     return regionMatches(at + 1, name, 0, name.length, ignoreCase = true) &&
         (after >= length || !this[after].isLetterOrDigit())
@@ -133,23 +182,40 @@ private fun String.isBreakingTag(at: Int): Boolean {
     }
 }
 
-/** Just past the ";" of a character reference starting at [at], or null if there is none. */
-internal fun String.entityEnd(at: Int): Int? {
-    val semi = indexOf(';', at + 1)
-    if (semi < at + 2 || semi > at + 12) return null
-    for (k in at + 1 until semi) if (!this[k].isLetterOrDigit() && this[k] != '#') return null
-    return semi + 1
+/** Whether the '<' at [at] opens a tag, a comment or a declaration, as an HTML parser sees it. */
+private fun String.startsTag(at: Int): Boolean {
+    val next = if (at + 1 < length) this[at + 1] else return false
+    return next in 'a'..'z' || next in 'A'..'Z' || next == '/' || next == '!' || next == '?'
 }
 
-/** The character for the reference body between [from] and [to] (exclusive), "#8212" or "mdash". */
-internal fun String.decodeEntity(from: Int, to: Int): Char {
-    if (this[from] == '#') {
-        val hex = from + 1 < to && (this[from + 1] == 'x' || this[from + 1] == 'X')
-        val digits = substring(if (hex) from + 2 else from + 1, to)
-        val code = digits.toIntOrNull(if (hex) 16 else 10) ?: return '?'
-        // A character outside the BMP stands in as one placeholder; only counts and
-        // searches see this text, and neither cares which emoji it was.
-        return if (code in 0..0xFFFF) code.toChar() else '?'
+/** The longest reference taken for one, "&" and ";" aside. */
+private const val MAX_ENTITY_LENGTH = 11
+
+/** Just past the ";" of a character reference starting at [at], or null if there is none. */
+private fun String.entityEnd(at: Int): Int? {
+    // Looks only as far as a reference can reach: a book full of bare "&" with no ";" after
+    // them would otherwise be searched to its end for each one.
+    for (k in at + 1..minOf(at + 1 + MAX_ENTITY_LENGTH, length - 1)) {
+        val c = this[k]
+        if (c == ';') return if (k >= at + 2) k + 1 else null
+        if (!c.isLetterOrDigit() && c != '#') return null
     }
-    return NamedEntities[substring(from, to)] ?: '?'
+    return null
+}
+
+/**
+ * The code point for the reference body between [from] and [to] (exclusive), "#8212" or
+ * "mdash"; -1 for a name nobody knows. A number that is no character is U+FFFD.
+ */
+private fun String.decodeEntity(from: Int, to: Int): Int {
+    if (this[from] != '#') return NamedEntities[substring(from, to)] ?: -1
+    val hex = from + 1 < to && (this[from + 1] == 'x' || this[from + 1] == 'X')
+    val digits = substring(if (hex) from + 2 else from + 1, to)
+    if (digits.isEmpty()) return -1
+    val code = digits.toIntOrNull(if (hex) 16 else 10) ?: return 0xFFFD
+    return when {
+        code in 0x80..0x9F -> Windows1252[code - 0x80]
+        code <= 0 || code > 0x10FFFF || code in 0xD800..0xDFFF -> 0xFFFD
+        else -> code
+    }
 }

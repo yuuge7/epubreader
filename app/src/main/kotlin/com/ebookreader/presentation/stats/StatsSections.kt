@@ -1,5 +1,6 @@
 package com.ebookreader.presentation.stats
 
+import android.widget.Toast
 import android.Manifest
 import com.ebookreader.presentation.common.plural
 import android.os.Build
@@ -11,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +44,7 @@ fun ReadingDaysSection(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = Bindery.colors
-    var editGoals by remember { mutableStateOf(false) }
+    var editGoals by rememberSaveable { mutableStateOf(false) }
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -136,7 +138,13 @@ fun ReadingDaysSection(
 
         days.year?.takeIf { it.totalSeconds > 0 }?.let { year ->
             OutlinedButton(
-                onClick = { scope.launch { ShareCards.shareYear(context, year, colors) } },
+                onClick = {
+                    scope.launch {
+                        if (!ShareCards.shareYear(context, year, colors)) {
+                            Toast.makeText(context, "The card could not be made", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Icon(Icons.Default.Share, null, Modifier.size(18.dp))
@@ -176,9 +184,9 @@ internal fun StatTile(label: String, value: String, modifier: Modifier = Modifie
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GoalsDialog(goals: ReadingGoals, onSave: (ReadingGoals) -> Unit, onDismiss: () -> Unit) {
-    var minutes by remember { mutableStateOf(goals.minutesPerDay.takeIf { it > 0 }?.toString().orEmpty()) }
-    var books by remember { mutableStateOf(goals.booksPerYear.takeIf { it > 0 }?.toString().orEmpty()) }
-    var reminder by remember { mutableStateOf(goals.reminder) }
+    var minutes by rememberSaveable { mutableStateOf(goals.minutesPerDay.takeIf { it > 0 }?.toString().orEmpty()) }
+    var books by rememberSaveable { mutableStateOf(goals.booksPerYear.takeIf { it > 0 }?.toString().orEmpty()) }
+    var reminder by rememberSaveable { mutableStateOf(goals.reminder) }
     val time = rememberTimePickerState(goals.reminderAt / 60, goals.reminderAt % 60, is24Hour = true)
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         reminder = granted
